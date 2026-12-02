@@ -6,8 +6,10 @@ Newest first. Versioning is MAJOR.MINOR.PATCH.
 7.35.0
 ------
 
+  - ry-verify: follows 7.305.0, whose records need no parser change; the
+    README names 7.265.0 to 7.305.0 as tested
   - ry-install: --install PATH reads a ry-install log (install-*.jsonl, or
-    install-file-*.jsonl) as 7.304.0's source writes it; the PDF attaches it
+    install-file-*.jsonl) as 7.304.0 and 7.305.0 write it; the PDF attaches it
   - ry-install: a FAIL row is a MED finding and a WARN row a LOW one; a
     DEFER row is LOW, or INFO once the captured boot follows the install
   - ry-install: a boot-critical verdict or a DO NOT REBOOT record is HIGH;
@@ -26,12 +28,27 @@ Newest first. Versioning is MAJOR.MINOR.PATCH.
     name the ry-install run
   - report: B.1 breaks a long file name after a hyphen, dot, or underscore;
     a ry-verify log with a PID of 5 digits or more broke mid-word
+  - report: Section 9.3 lists the manual steps a ry-install run leaves, from
+    its Manual step records
+  - report: B.3 says where a finding's advice and commands come from: its
+    rule, the record it quotes, the evidence, or the tools' own hints
   - actions: each failing ry-install row is quoted above a rerun as the log
     ran, after sudo -v; deferred steps add a reboot
   - actions: a boot-critical failure says to reboot only once a rerun
     passes; a log of another system lists this system's install logs
+  - actions: the jack2 task runs pacman -Syu pipewire-jack without --needed,
+    as ry-install's conflict-swap hint does
   - checks: B.2 checks the run summary against its MATRIX_RENDERED counts,
     and the run's CPU vendor, root file system, version, profile, and end
+  - checks: B.2 checks each log's version against the range the README
+    names as tested; a log outside it is reported, not refused
+  - rules: a sched_ext BPF scheduler in dmesg is a LOW finding (key
+    sched-ext); this host's profile runs without sched_ext
+  - rules: systemd 260's wording of a skipped unit counts as boilerplate too;
+    an exFAT volume left dirty no longer reads as a FAT one
+  - privacy: a login that a home directory in the ry-verify or ry-install
+    log names reads <user> wherever it shows, as cachyos-bugreport.sh masks
+    it; ry-verify's owner checks and ry-install's usermod hint showed it
   - cli: --json adds ry_install and install- finding keys; --compare matches
     them, or counts them as not compared without this system's install log
   - cli: --check refuses --out and --no-attach, as it refuses --brief, --json,
@@ -40,13 +57,15 @@ Newest first. Versioning is MAJOR.MINOR.PATCH.
     no comma before it, as a cut after one space does
   - layout: the cover's count strip sizes each column to its label, so
     GEN_FAIL keeps one line beside the ry-install counts
-  - build: build_report.py is 130 lines shorter (6,996) with ry-install in:
-    each docstring keeps its summary line, and both logs share one reader
+  - build: build_report.py is 129 lines shorter (6,997) with ry-install in:
+    docstrings keep a summary line, tables pack, and both logs share a reader
   - docs: the README covers --install, Section 9, and the ry-install
     findings; Quick Start and Verify pass the newest install log
   - docs: the README ties a byte-identical PDF to one zlib build; two builds
     of zlib-ng 1.3.1 compress the same PDF to different bytes
-  - lint: ty 0.0.115 as tested
+  - docs: the README names ReportLab 5.1.3 and svglib 2.5.0 as tested, and
+    says where a finding's advice comes from
+  - lint: ty 0.0.115 and 1.0.0 as tested
 
 
 7.34.0

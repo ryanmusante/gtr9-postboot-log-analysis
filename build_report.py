@@ -100,10 +100,8 @@ def out_path(text: str) -> Path:
 OPTIONS: tuple[tuple[str, dict[str, Any]], ...] = (  # in the README's order
     ("--bugreport", {"type": Path, "required": True, "metavar": "PATH",
                      "help": "cachyos-bugreport.log from cachyos-bugreport.sh"}),
-    ("--verify", {"type": Path, "required": True, "metavar": "PATH",
-                  "help": "ry-verify JSONL log (verify-*.jsonl)"}),
-    ("--install", {"type": Path, "metavar": "PATH",
-                   "help": "ry-install JSONL log (install-*.jsonl) to read as well"}),
+    ("--verify", {"type": Path, "required": True, "metavar": "PATH", "help": "ry-verify JSONL log (verify-*.jsonl)"}),
+    ("--install", {"type": Path, "metavar": "PATH", "help": "ry-install JSONL log (install-*.jsonl) to read as well"}),
     ("--out", {"type": out_path, "metavar": "PATH",
                "help": "output PDF (default: ./post-boot-log-analysis-<capture date>.pdf, -brief.pdf under --brief)"}),
     ("--brief", {"action": "store_true", "help": "build the cover and Sections 1 to 3 only, for paper"}),
@@ -111,8 +109,7 @@ OPTIONS: tuple[tuple[str, dict[str, Any]], ...] = (  # in the README's order
                 "help": "also write the findings as a JSON summary, for a later --compare"}),
     ("--compare", {"type": Path, "metavar": "PATH",
                    "help": "an earlier run's JSON summary: mark findings new or changed and name those resolved"}),
-    ("--no-attach", {"action": "store_true",
-                     "help": "leave the inputs out of the PDF, which otherwise attaches them"}),
+    ("--no-attach", {"action": "store_true", "help": "leave the inputs out of the PDF, which otherwise attaches them"}),
     ("--fonts", {"type": Path, "metavar": "DIR",
                  "help": "directory with the IBM Plex TTF files (default: system and user font directories)"}),
     ("--check", {"action": "store_true", "help": "parse the inputs and run the cross-checks; build nothing"}),
@@ -250,6 +247,7 @@ class BuildState:
     figure_notes: set[str] = field(default_factory=set)  # what svglib warned of while converting the charts
     font_dir: Path = field(default_factory=Path)
     root_uuid: str = ""  # the root UUID from the kernel command line, else ry-verify's ROOT_UUID_OK; mask() names it
+    logins: re.Pattern[str] | None = None  # the logins the JSONL logs' home directories name, which mask() hides
     input_tags: str = ""  # the footer's SHA256 prefixes of the inputs
     brief: bool = False  # --brief: the cover and Sections 1 to 3 only
     attach: bool = True  # the inputs ride along as PDF attachments; --no-attach leaves them out
@@ -338,10 +336,10 @@ class BugReport:
 
 @dataclass
 class VerifyItem:
-    """One ry-verify result record."""
+    """One ry-verify or ry-install result record."""
 
     no: int
-    phase: str  # "preamble", "static", or "runtime"
+    phase: str  # "preamble", "static", or "runtime"; "install" for a ry-install record
     section: str
     status: str  # OK, INFO, WARN, FAIL, ERR
     text: str
@@ -391,6 +389,12 @@ class JsonlLog:
         found = re.fullmatch(rf"uuid=({UUID})", self.events.get("ROOT_UUID_OK", (0, ""))[1])
         return found[1].lower() if found else ""
 
+    @property
+    def version(self) -> tuple[int, int, int] | None:
+        """Return the header's version as numbers, as (7, 258, 0), or None when it states none."""
+        found = re.fullmatch(r"(\d{1,6})\.(\d{1,6})\.(\d{1,6})", str(self.header.get("version", "")))
+        return (int(found[1]), int(found[2]), int(found[3])) if found else None
+
 
 def read_log(path: Path, tool: str, modes: Sequence[str], kind: str) -> tuple[list[tuple[int, Any]], dict[str, Any]]:
     """Return a JSONL log's numbered records and its frame as JsonlLog fields; raise InputError for no such log."""
@@ -430,12 +434,6 @@ class VerifyLog(JsonlLog):
     def finished(self) -> dt.datetime | None:
         """Return the footer timestamp."""
         return parse_iso(self.footer.get("ts", ""))
-
-    @property
-    def version(self) -> tuple[int, int, int] | None:
-        """Return the header's ry-verify version as numbers, as (7, 258, 0), or None when it states none."""
-        found = re.fullmatch(r"(\d{1,6})\.(\d{1,6})\.(\d{1,6})", str(self.header.get("version", "")))
-        return (int(found[1]), int(found[2]), int(found[3])) if found else None
 
     @property
     def footer_counts_all(self) -> bool:
@@ -746,6 +744,7 @@ COUNTS = re.compile(r"\b(ok|fail|warn|gen_fail)=(\d{1,9})\b")
 SCOPE = re.compile(r"\bscope=(static|runtime)\b")  # the phase a VERIFY_RESULT record closes (ry-verify 7.258.0)
 EVENT = re.compile(r"^([A-Z][A-Z0-9_]*): (.*)$", re.DOTALL)  # a structured record, as ROOT_UUID_OK: uuid=…
 RESULT_MODE = "verify"  # the ry-verify mode whose logs hold check results; --check logs none
+TESTED = {"ry-verify": ((7, 265, 0), (7, 305, 0)), "ry-install": ((7, 304, 0), (7, 305, 0))}  # versions, as tested
 META_CLIP = 40  # characters of a header field the report shows: a version, a profile, or a mode
 RELEASE_LIMIT = 64  # characters a kernel release holds at most (the kernel's utsname field), and the report shows
 SECTION_CLIP = 60  # characters of a section name kept; ry-verify's longest is 21
@@ -855,6 +854,7 @@ INSTALL_SECTION = re.compile(r"^=== (.+?)( START| END)? ===$")  # START and END 
 PROG_STEP = re.compile(r"^PROG_STEP_(?:START: \[\d+/\d+\] (\S+)|END: )")  # a progress step: Preflight, …, Finalize
 ROW_RESULTS = ("PASS", "WARN", "FAIL", "DEFER", "SKIP")  # the run summary's results; any other counts as N/A
 INSTALL_BOOT_CRITICAL = 4  # ry-install's exit when --install-file's boot cascade fails: do not reboot
+MANUAL_STEP = "Manual step: "  # how ry-install's closing summary opens each INFO record that leaves a step to the user
 
 
 @dataclass
@@ -878,6 +878,11 @@ class InstallLog(JsonlLog):
     def ended(self) -> dt.datetime | None:
         """Return when the run ended: the footer's timestamp, else its last record's."""
         return parse_iso(self.footer.get("ts", "")) or parse_iso(self.records[-1].get("ts", ""))
+
+    @property
+    def manual_steps(self) -> list[VerifyItem]:
+        """Return the INFO records that leave a step to the user, in log order."""
+        return [i for i in self.items if i.status == "INFO" and i.text.startswith(MANUAL_STEP)]
 
     @property
     def tally(self) -> dict[str, int]:
@@ -1004,7 +1009,7 @@ RULES = (
     R("kernel-splat", "Kernel oops, BUG, or warning splat", "Kernel", "HIGH", ("dmesg",),
       (r"\bOops\b", r"\bBUG: ", r"kernel BUG at ", r"^general protection fault",
        r"^WARNING: (?:CPU: \d+ PID: \d+ |.*, CPU#\d+: )", r"^UBSAN: ",
-       r"INFO: task .+ blocked(?: in I/O wait)? for more than",  # 7.3 names the wait
+       r"INFO: task .+ blocked(?: in I/O wait)? for more than",  # 7.1 names the wait
        r"detected hard LOCKUP", r"detected (?:expedited )?stalls? on CPU", r"\birq \d+: nobody cared"),
       "The kernel reached an unexpected state and printed a splat; the lines after the first match name the "
       "module and function involved.",
@@ -1050,8 +1055,7 @@ RULES = (
       "Logged as services stopped for a reboot or power-off: SIGHUP and SIGTERM exits read as crashes, udev jobs "
       "meet the shutdown transaction, D-Bus refuses activations, and PipeWire clients lose their server.",
       window="shutdown"),
-    R("redacted-dbus-unit", "A D-Bus-activated unit failed under a redacted name", "Services", "INFO",
-      ("journal",),
+    R("redacted-dbus-unit", "A D-Bus-activated unit failed under a redacted name", "Services", "INFO", ("journal",),
       (r"dbus-:<email-address-redacted>: Failed with result", r"Failed to start dbus-:<email-address-redacted>"),
       "cachyos-bugreport.sh redacts the name, which reads as an email address; on-demand services fail this way "
       "when they exit on start, as KWallet's do with it off.", f"{NAME_REDACTED}.", idents=r"systemd"),
@@ -1090,8 +1094,7 @@ RULES = (
       "Plasma's task manager maps Unity LauncherEntry updates to desktop files and drops updates naming files "
       "that do not exist."),
     R("bt-audio", "Bluetooth audio device connects and disconnects", "Bluetooth / BlueZ, pulseaudio-qt", "INFO",
-      ("journal",),
-      (r"load_remote_sep\(\) Unable to load LastUsed", r"ext_io_disconnected\(\) Unable to get io data",
+      ("journal",), (r"load_remote_sep\(\) Unable to load LastUsed", r"ext_io_disconnected\(\) Unable to get io data",
        r"No object for name"),
       "bluetoothd skips a cached audio endpoint the device no longer offers, or a profile connection closes before "
       "it is read; each node change makes pulseaudio-qt look up nodes that are gone."),
@@ -1131,12 +1134,10 @@ RULES = (
       (r"TDX not supported by the host platform",),
       "The kernel's Intel TDX host code logs this whenever the CPU lacks TDX host support."),
     R("platform-gaps", "Platform visibility gaps (AER, fan speed, USB LPM)", "Platform / firmware", "INFO",
-      ("dmesg", "inxi"),
-      (r"_OSC: platform does not support \[[^\]]*AER", r"We don't know the algorithms for LPM",
+      ("dmesg", "inxi"), (r"_OSC: platform does not support \[[^\]]*AER", r"We don't know the algorithms for LPM",
        r"No LPM exit latency info found", r"Fan Speeds \(rpm\): N/A"),
       "Firmware keeps PCIe error reporting (AER), so link errors go unreported; no fan tachometer is exposed; USB "
-      "LPM is off where exit latencies are unknown.",
-      "None; a clean dmesg is not proof of a clean PCIe link."),
+      "LPM is off where exit latencies are unknown.", "None; a clean dmesg is not proof of a clean PCIe link."),
     R("egistec", "Fingerprint reader without a driver", "Input / fingerprint", "INFO", ("dmesg",),
       (r"idVendor=1c7a, idProduct=0577",),
       "libfprint lists the EgisTec EH577 (1c7a:0577) as unsupported, so the sensor enumerates but no driver binds.",
@@ -1145,8 +1146,7 @@ RULES = (
       ("dmesg",), (r"Joystick \[Keychron",),
       "The device presents a joystick interface that SDL and Proton games can take for a game controller.",
       "Add the device's VID/PID pairs to SDL_GAMECONTROLLER_IGNORE_DEVICES for the session.",
-      mitigated_by=r"SDL_GAMECONTROLLER_IGNORE_DEVICES", covers="ids",
-      task="Hide the HID joystick from SDL",
+      mitigated_by=r"SDL_GAMECONTROLLER_IGNORE_DEVICES", covers="ids", task="Hide the HID joystick from SDL",
       done="ry-verify reports each device's IDs in SDL_GAMECONTROLLER_IGNORE_DEVICES"),
     R("usb-volume", "USB audio device reports a tiny hardware volume range", "Audio / USB", "INFO", ("dmesg",),
       (r"Unlikely small volume range",),
@@ -1157,9 +1157,13 @@ RULES = (
       "jack2 provides libjack, so JACK clients bypass PipeWire.",
       "Replace jack2 with pipewire-jack.", mitigated_by=r"pipewire-jack",
       task="Replace jack2 with pipewire-jack", done="inxi lists no JACK server"),
+    R("sched-ext", "A sched_ext BPF scheduler ran", "CPU / scheduler", "LOW", ("dmesg",),
+      (r'sched_ext: BPF scheduler "[^"]*" (?:enabled|disabled)\b',),
+      "A BPF scheduler took over from the kernel's own scheduler for some or all tasks; this host's profile runs "
+      "without sched_ext, so a service or a user started it.",
+      "See what started it with `journalctl -b -g 'sched_ext|scx'` and stop it unless it is meant to run."),
     R("wifi-tx-cap", "Wi-Fi TX power capped by the access point", "Network / Wi-Fi", "WATCH", ("dmesg",),
-      (r"Limiting TX power to \d+",),
-      "The access point advertises a transmit-power limit and the driver applies it.",
+      (r"Limiting TX power to \d+",), "The access point advertises a transmit-power limit and the driver applies it.",
       "Watch for a lower cap after router or firmware changes."),
     R("wifi-drop", "Wi-Fi link ended", "Network / Wi-Fi", "WATCH", ("dmesg",),
       (r"\bwl\w+: (?:deauthenticat|disassociat)(?:ed|ing) from ", r"\bwl\w+: Connection to AP \S+ lost"),
@@ -1175,15 +1179,14 @@ RULES = (
     R("wifi-mcu-timeout", "Wi-Fi firmware message timeouts", "Network / Wi-Fi", "WATCH", ("dmesg",),
       (r"\bmt79\d\d\w* \S+: Message [0-9a-f]+ \(seq \d+\) timeout",),
       "The Wi-Fi card's firmware did not answer the driver in time; repeated timeouts precede a dropped link or a "
-      "firmware reset.",
-      "If Wi-Fi drops, check that the driver's ASPM is off; ry-verify checks the setting.",
+      "firmware reset.", "If Wi-Fi drops, check that the driver's ASPM is off; ry-verify checks the setting.",
       cites=r"^mt79\d\d\w*\.disable_aspm\b"),
     R("link-down", "Wired network link down", "Network / Ethernet", "WATCH", ("dmesg",),
       (r"\b(?:eth|en)\w*: (?:NIC )?Link is Down",),
       "A port that later logs `Link is Up` was negotiating; one that never does has no cable or link partner.",
       "Watch for a cabled port that stays down."),
     R("fat-dirty", "FAT volume not cleanly unmounted", "Storage / FAT", "WATCH", ("dmesg",),
-      (r"FAT-fs \([^)]+\): Volume was not properly unmounted",),
+      (r"\bFAT-fs \([^)]+\): Volume was not properly unmounted",),
       "The volume's dirty flag was set at mount: the session before did not unmount it, or the flag was never "
       "cleared; the EFI system partition is the usual one.",
       "Watch for it on every boot; `fsck.fat -a` on the unmounted volume clears a stale flag."),
@@ -1221,7 +1224,7 @@ RULES = (
       "firmware and is not boilerplate."),
     R("unmet-conditions", "systemd unmet conditions", "Boot / systemd", "NOTE", ("dmesg",),
       ((r"was skipped because (?:no trigger condition checks were met|of an unmet condition check|all trigger "
-       r"condition checks failed)"),),
+       r"condition checks failed)"), r"skipped, (?:no trigger condition checks were met|unmet condition check )"),
       "Units skipped by design on this system (no TPM measurement, no hibernation, and similar)."),
     R("audit", "Audit subsystem", "Kernel / audit", "NOTE", ("dmesg",),
       (r"\baudit[:(](?!.*(?:DENIED|denied|res=failed))",),  # a denial or a failed result is no boilerplate
@@ -1235,8 +1238,7 @@ RULES = (
       "Stack traces the kernel prints below a splat, an OOM report, or a hung-task report; the line that heads "
       "each one names the event."),
     R("unit-failed", "A systemd unit failed", "Services", "LOW", ("journal",),
-      (r"Failed with result '", r"Failed to start "),
-      "",
+      (r"Failed with result '", r"Failed to start "), "",
       "Check `systemctl --failed` and read each unit's journal in the boot it failed in; {s:sec-3} lists the commands.",
       idents=r"systemd"),
 )  # fmt: skip
@@ -1253,10 +1255,12 @@ KERNEL_ERRORS = ERROR_RULES[:5]  # the error classes journalctl -k shows; resets
 HEX_BEFORE, HEX_AFTER = r"(?<![0-9A-Fa-f])", r"(?![0-9A-Fa-f])"  # not \b, which an underscore (dev_AC_80_) hides
 UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 NIL_UUID = r"0{8}-0{4}-[0-9]0{3}-[0-9a-fA-F]0{3}-0{12}"  # the nil UUID, or a placeholder with only version and variant
-UNIT_DASH = r"\\x2d"  # systemd escapes "-" in unit names, as in dev-disk-by\x2duuid-0f8e3a2c\x2d1b4d…
+UNIT_DASH = r"\\x2d"  # systemd escapes "-" in unit names, as in dev-disk-by\x2duuid-1a2b3c4d\x2d5e6f…
 NIL_UUID_UNIT = NIL_UUID.replace("}-", "}" + UNIT_DASH)  # the nil UUID as a unit name spells it
 H16, V4 = r"[0-9A-Fa-f]{1,4}", r"(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}"
 IPV4_PLACEHOLDER = "[IPv4]"  # the placeholder mask() spares a fact, where four dotted numbers are a version
+# The login a home directory names, of 3 characters or more: a shorter one, such as "a", is also a word.
+HOME_LOGIN = re.compile(r"/home/(?!<)([A-Za-z_][\w.-]+?\w)\.?(?![\w.+-])")
 IPV6 = (  # the full and the compressed forms, and an IPv4 address embedded after ::ffff: or another prefix
     rf"(?:{H16}:){{7}}{H16}|(?:{H16}:){{1,7}}:|(?:{H16}:){{1,6}}:{H16}|(?:{H16}:){{1,5}}(?::{H16}){{1,2}}"
     rf"|(?:{H16}:){{1,4}}(?::{H16}){{1,3}}|(?:{H16}:){{1,3}}(?::{H16}){{1,4}}|(?:{H16}:){{1,2}}(?::{H16}){{1,5}}"
@@ -1302,6 +1306,8 @@ FFFD = "\ufffd"  # the replacement character: a control above, or a byte that is
 
 def mask(text: str, *, fact: bool = False) -> str:
     """Return text with every identifier replaced by a placeholder, for quoting in the report."""
+    if STATE.logins:  # first, so that a home directory reads /home/<user> as IDENTIFIERS writes it
+        text = STATE.logins.sub("<user>", text)
     if STATE.root_uuid:
         escaped = STATE.root_uuid.replace("-", r"\x2d")  # as a unit name spells it
         text = text.replace(STATE.root_uuid, "[root UUID]").replace(escaped, "[root UUID]")
@@ -1400,8 +1406,7 @@ class Finding:
 
     def first_line(self) -> str:
         """Return the first evidence line reference, as BR 12, VJ 7, or IJ 30."""
-        logs = zip(LOG_TAGS, self.line_numbers(), strict=True)
-        return next((f"{tag} {min(nos)}" for tag, nos in logs if nos), "")
+        return next((f"{tag} {min(nos)}" for tag, nos in zip(LOG_TAGS, self.line_numbers(), strict=True) if nos), "")
 
     def lines(self) -> str:
         """Return the evidence line references as ranges: BR 12, 40-41 · VJ 7 (the dash is an en dash)."""
@@ -2128,13 +2133,10 @@ CELSIUS = "\u00a0°C"  # an inxi temperature's unit, bound to its number by a no
 INXI_FACTS = (  # (key, inxi block, pattern, template); patterns run on the block's logical lines joined by newlines
     ("machine", "Machine",
      r"^(?>.*?System:)\s*+(?>(.+?)(?<!\s)\s+product:)\s*+(.+?)(?<!\s)\s+(?:v:|serial:)", "{0} {1}"),
-    (  # inxi 3.3 prints "Firmware: UEFI vendor: … v: … date: …", older releases "UEFI: … v: … date: …"
-        "firmware",
-        "Machine",
+    (  # inxi 3.3.40 prints "Firmware: UEFI vendor: … v: … date: …", older releases "UEFI: … v: … date: …"
+        "firmware", "Machine",
         (r"^(?>.*?\b(UEFI-\[Legacy\]|UEFI|BIOS)(?:\s+vendor)?:)"
-         r"\s*+(?>(.+?)(?<!\s)\s+v:)\s*+(.+?)(?<!\s)(?:\s+rev:\s*\S+)?\s+date:\s*(\S+)"),
-        "{0}: {1} {2} ({3})",
-    ),
+         r"\s*+(?>(.+?)(?<!\s)\s+v:)\s*+(.+?)(?<!\s)(?:\s+rev:\s*\S+)?\s+date:\s*(\S+)"), "{0}: {1} {2} ({3})"),
     ("cpu", "CPU", r"^(?>.*?\bmodel:)\s*+(.+?)(?<!\s)\s+bits:", "{0}"),
     ("kernel", "System", KERNEL_FIELD, "{0}"),
     ("distro", "System", r"Distro:\s*+(.+?)(?<!\s)(?:\s+base:.*)?\s*$", "{0}"),
@@ -2383,8 +2385,7 @@ SUBSYSTEMS = (
                        r"ucsi\w*", "thunderbolt")),
     ("Storage", (r"nvme\d*(?:n\d+)?", r"ata\d*", "scsi", "sd", "sr", "block", "ext4-fs", "xfs", "btrfs", "f2fs-fs",
                  "fat-fs", "squashfs", r"zram\d*", r"dm-\d+", "device-mapper", r"md\d*", r"loop\d*", "virtio_blk",
-                 r"[sv]d[a-z]+", "fuse", "blk_update_request", "print_req_error", "io", "adaptive", "raid6",
-                 "libata")),
+                 r"[sv]d[a-z]+", "fuse", "blk_update_request", "print_req_error", "io", "adaptive", "raid6", "libata")),
     ("Network", (r"r81\d\d", "igc", "igb", "e1000e?", r"mt7\w+", "iwlwifi", r"ath\d+k\w*", r"rtw\w+", "brcmfmac",
                  "cfg80211", "mac80211", r"wlan\d+", r"wl[opsx]\w+", r"en[opsx]\w+", r"eth\d+", "net", "ipv6",
                  "netlabel", r"nf_\w+", r"xt_\w+", "bridge", "tun", "wireguard", "virtio_net", "tcp", r"tcp_\w+",
@@ -2775,7 +2776,7 @@ def joystick_commands(_m: Model, f: Finding) -> list[str]:
 
 def jack_commands(_m: Model, _f: Finding) -> list[str]:
     """Return the package swap; pacman asks to remove jack2, which conflicts with pipewire-jack."""
-    return [*comment("pacman asks to remove jack2, which conflicts"), "sudo pacman -Syu --needed pipewire-jack"]
+    return [*comment("pacman asks to remove jack2, which conflicts"), "sudo pacman -Syu pipewire-jack"]
 
 
 # The commands of each rule's task, built from its finding's evidence; a task without an entry has none.
@@ -2814,6 +2815,8 @@ def plan_actions(m: Model) -> list[Action]:
 def analyze(br: BugReport, vj: VerifyLog, ij: InstallLog | None = None) -> Model:
     """Run every analysis step and return the model the report is built from; ij is the ry-install log, if any."""
     STATE.root_uuid = root_uuid(br) or vj.root_uuid  # ry-verify's, where the bug report redacts it
+    names = {n for log in (vj, ij) if log for n in HOME_LOGIN.findall(str(log.records))}
+    STATE.logins = re.compile(rf"\b(?:{'|'.join(sorted(map(re.escape, names), reverse=True))})\b") if names else None
     facts = {**inxi_facts(br), **dmesg_facts(br), **scheduler_facts(br)}
     if "kernel" not in facts and (release := kernel_release(br)):
         facts["kernel"] = release  # the report header's uname line stands in for a missing inxi block
@@ -3562,8 +3565,7 @@ def draw_subsystems(m: Model) -> Figure | None:
     xmax = axis[0]
     rows = [(name, [e.t for e in lines if e.t < xmax]) for name, lines in subsystem_lines(m.br).items()]
     rows = [(name, times) for name, times in rows if times][::-1]  # the first subsystem on top
-    plt = _mpl()
-    fig, ax = plt.subplots(figsize=(CW, fig_height(0.7, 0.2, len(rows))), layout="constrained")
+    fig, ax = _mpl().subplots(figsize=(CW, fig_height(0.7, 0.2, len(rows))), layout="constrained")
     limit = tick_limit([len(times) for _, times in rows])
     for y, (_name, times) in enumerate(rows):
         ax.barh(y, max(times) - min(times), left=min(times), height=0.56, color=C_LIGHT, lw=0)
@@ -4066,6 +4068,7 @@ STRUCT = (
     ("sec-9", 0, "9", "ry-install"),  # with a ry-install log only
     ("sub-9.1", 1, "9.1", "Run summary"),
     ("sub-9.2", 1, "9.2", "Failures and warnings"),
+    ("sub-9.3", 1, "9.3", "Manual steps"),
     ("sec-A", 0, "A", "Explained messages"),
     ("sec-B", 0, "B", "Inputs and method"),
     ("sub-B.1", 1, "B.1", "Inputs"),
@@ -4662,8 +4665,7 @@ def kpi_strip(m: Model) -> Table:
     value = kpi_style(values, min(widths))
     face = (LABEL_FONT, LABEL_SIZE, LABEL_LEADING)
     labels = [MarkLabel(k, face, MUTE, centered=True) if k in MARKED else Paragraph(k, sty_kpi_label) for k, _ in items]
-    data = [row0, [Paragraph(v, value) for v in values], labels]
-    strip = Table(data, colWidths=widths, rowHeights=[13, 22, 12])
+    strip = Table([row0, [Paragraph(v, value) for v in values], labels], colWidths=widths, rowHeights=[13, 22, 12])
     commands: list[tuple[object, ...]] = [
         ("LINEBELOW", (0, 0), (-1, 0), HAIR, RULE), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
@@ -4683,8 +4685,7 @@ def kpi_strip(m: Model) -> Table:
 def tile_rows(m: Model) -> list[tuple[str, str, str]]:
     """Return the cover's system tiles (label, value, detail), each short enough for its box."""
     d, errors = m.facts, [f for f in m.findings if f.key in ERROR_RULES]
-    in_dmesg = sum(1 for r in RULES if r.key in ERROR_RULES and "dmesg" in r.streams)
-    known = len(ERROR_RULES) if m.br.journal else in_dmesg
+    known = len(ERROR_RULES) if m.br.journal else sum(1 for r in RULES if r.key in ERROR_RULES and "dmesg" in r.streams)
     unread = {"dmesg": len(m.br.dmesg_unparsed), "journal": len(m.br.journal_unparsed) if m.br.journal else 0}
     checked = f"{known} classes checked" if m.br.journal else f"{known} classes, dmesg only"
     if logs := [log for log, n in unread.items() if n]:  # one log's unread lines by its name, both logs' as log lines
@@ -4715,8 +4716,7 @@ def health_tiles(m: Model) -> Table:
     """Return the cover's health tiles; there are always at least the error-class and unit-failure tiles."""
     cells = [
         [Paragraph(escape(c.upper()), sty_cover_label), Paragraph(escape(r), sty_tile_value),
-         Paragraph(esc(prose(clip(e, 44))), sty_tile_detail)]
-        for c, r, e in tile_rows(m)
+         Paragraph(esc(prose(clip(e, 44))), sty_tile_detail)] for c, r, e in tile_rows(m)
     ]  # fmt: skip
     tiles = Table([cells], colWidths=[FW / len(cells)] * len(cells))
     commands = [
@@ -4781,11 +4781,8 @@ def toc_side(m: Model) -> list[Flowable]:
     side: list[Flowable] = []
     if STATE.fig_ref:
         figs = [
-            [
-                Paragraph(link(f"fig-{n}", f'<font color="{PALETTE["mute"]}">Figure {n}</font>{EN_SPACE}{escape(t)}'),
-                          sty_fig_entry),
-                Paragraph(link(f"fig-{n}", page_of(f"fig-{n}")), sty_fig_page),
-            ]
+            [Paragraph(link(f"fig-{n}", f'<font color="{PALETTE["mute"]}">Figure {n}</font>{EN_SPACE}{escape(t)}'),
+                       sty_fig_entry), Paragraph(link(f"fig-{n}", page_of(f"fig-{n}")), sty_fig_page)]
             for n, t in STATE.fig_ref
         ]  # fmt: skip
         fig_list = Table(figs, colWidths=[width - 22, 22])
@@ -4796,8 +4793,7 @@ def toc_side(m: Model) -> list[Flowable]:
     side += [Paragraph(fmt(g.replace("{ij}", tag), sty_guide), sty_guide) for g in READING_GUIDE]
     levels = [
         [MarkLabel(k, LEVEL_FACE, INK) if k in MARKED else Paragraph(k, sty_level),
-         Paragraph(fmt(v, sty_level_meaning), sty_level_meaning)]
-        for k, v in SEVERITY_SCALE
+         Paragraph(fmt(v, sty_level_meaning), sty_level_meaning)] for k, v in SEVERITY_SCALE
     ]  # fmt: skip
     scale = Table(levels, colWidths=[44, width - 44])
     grid = [*ZERO_PAD[:2], *padding, ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 0), (-1, -2), HAIR, RULE)]
@@ -4919,8 +4915,7 @@ def verify_fact(m: Model) -> str:
     if preamble := [i for i in vj.items if i.phase == "preamble" and i.counted in ("FAIL", "WARN")]:
         logged = Counter(i.status for i in preamble)
         counts = ", ".join(f"{logged[s]:,} {s}" for s in ("FAIL", "ERR", "WARN") if logged[s])
-        refs = f"VJ {ranges([i.no for i in preamble], LINE_RUNS)}"
-        ryv += f"; preamble: {counts} ({refs}, {{s:sub-8.2}})"
+        ryv += f"; preamble: {counts} (VJ {ranges([i.no for i in preamble], LINE_RUNS)}, {{s:sub-8.2}})"
     return f"{ryv}."
 
 
@@ -5015,8 +5010,7 @@ def _story_summary(m: Model) -> list[Flowable]:
         face, change = (TD_FONT, TD_SIZE, TD_LEADING), changes(m)
         rows = [
             [f.fid, MarkLabel(f.severity, face, INK), *([change[f.fid]] if change else []), lit(f.title),
-             f.first_line(), *(jcounts(f) if journal else ()), f"{{p:{f.anchor or 'card-' + f.fid}}}"]
-            for f in acting
+             f.first_line(), *(jcounts(f) if journal else ()), f"{{p:{f.anchor or 'card-' + f.fid}}}"] for f in acting
         ]  # fmt: skip
         head = ["ID", "Sev.", *(["Change"] if change else []), "Finding", "First line"]
         head += [*(["Cur.", "Prev."] if journal else []), "Page"]
@@ -5133,7 +5127,11 @@ METHOD = (
         "kernel start to one second, from above only when no journald ran as it printed; the estimate is the middle "
         "of the window they share, ± half its width."
     ),
-    "Every HIGH, MED, and LOW finding is answered by an action on the checklist.",
+    (
+        "Every HIGH, MED, and LOW finding is answered by an action on the checklist. A finding's meaning and advice "
+        "come from the rule that claims its lines, or from the ry-verify or ry-install record it quotes; its commands "
+        "from that rule's task, the evidence, a rerun, or those tools' logged hints. Nothing is looked up online."
+    ),
     (
         "Repeated warnings group messages that match but for their numbers and hex values after the first word, which "
         "names the driver or device."
@@ -5286,8 +5284,7 @@ def pause_rows(m: Model) -> list[list[object]]:
     longest = sorted(gaps, key=lambda g: (-g[0], g[1].t))[:PAUSES]
     return [
         [secs(gap_seconds(a.t, b.t)), secs_span(a.t, b.t), f"BR {a.no}: {clip(quote(a.text), PAUSE_QUOTE)}",
-         f"BR {b.no}: {clip(quote(b.text), PAUSE_QUOTE)}"]
-        for _, a, b in sorted(longest, key=lambda g: g[1].t)
+         f"BR {b.no}: {clip(quote(b.text), PAUSE_QUOTE)}"] for _, a, b in sorted(longest, key=lambda g: g[1].t)
     ]  # fmt: skip
 
 
@@ -5376,12 +5373,9 @@ def _story_health(m: Model) -> list[Flowable]:
     unread = "".join(f"; {not_read(lines, log)}, so a {log} count can fall short" for log, lines in logs if lines)
     lead = f"Lines per error class and log; 0 means checked and clean, and a dash means not read or empty{unread}."
     return [
-        CondPageBreak(SECTION_ROOM),
-        HPara("sec-4"),
-        HPara("sub-4.1"),
+        CondPageBreak(SECTION_ROOM), HPara("sec-4"), HPara("sub-4.1"),
         *table(["Check", "Result", "Detail", "Source"], rows, [118, 160, 176, 58], title="System health checks"),
-        HPara("sub-4.2"),
-        para(lead, sty_lead),
+        HPara("sub-4.2"), para(lead, sty_lead),
         *table(["Error class", "dmesg", "Current boot", "Previous boot", "Finding"], error_class_rows(m),
                [212, 70, 80, 80, 70], title="Error classes by log", right=(1, 2, 3)),
     ]  # fmt: skip
@@ -5591,8 +5585,7 @@ def unfinished_lead(m: Model) -> list[Flowable]:
     """Return the sentence that opens Section 8 for a ry-verify run that did not finish, which the register links."""
     if not (found := [f for f in m.findings if f.key == UNFINISHED]):
         return []
-    text = f"{found[0].fid}: {unfinished(m.vj)}; the checks past its last record did not run."
-    return [para(text, sty_lead)]
+    return [para(f"{found[0].fid}: {unfinished(m.vj)}; the checks past its last record did not run.", sty_lead)]
 
 
 def _story_verify(m: Model) -> list[Flowable]:
@@ -5678,7 +5671,7 @@ def install_failure_rows(ij: InstallLog) -> tuple[list[list[object]], dict[int, 
 
 
 def _story_install(m: Model) -> list[Flowable]:
-    """Return Section 9: ry-install's run summary and its failures and warnings; nothing without a ry-install log."""
+    """Return Section 9: ry-install's run summary, failures and warnings, and manual steps; nothing without its log."""
     if (ij := m.ij) is None:
         return []
     out: list[Flowable] = [CondPageBreak(SECTION_ROOM), HPara("sec-9"), *install_lead(m, ij), HPara("sub-9.1")]
@@ -5690,10 +5683,15 @@ def _story_install(m: Model) -> list[Flowable]:
         out.append(para(f"The log holds no run summary; {why}."))
     out.append(HPara("sub-9.2"))
     rows, heads = install_failure_rows(ij)
-    if not rows:
-        return [*out, para("ry-install logged no FAIL, ERR, or WARN record.")]
-    title = "ry-install failures and warnings, by section"
-    return out + table(["Record", "Status", "Text"], rows, [50, 44, 418], title=title, mono=(2,), groups=heads)
+    if rows:
+        title = "ry-install failures and warnings, by section"
+        out += table(["Record", "Status", "Text"], rows, [50, 44, 418], title=title, mono=(2,), groups=heads)
+    else:
+        out.append(para("ry-install logged no FAIL, ERR, or WARN record."))
+    out.append(HPara("sub-9.3"))
+    if steps := [[f"IJ {i.no}", quote(i.text.removeprefix(MANUAL_STEP))] for i in ij.manual_steps]:
+        return out + table(["Record", "Step"], steps, [50, 462], title="ry-install manual steps", mono=(1,))
+    return [*out, para("ry-install logged no manual step.")]
 
 
 def journal_caption(m: Model) -> str:
@@ -5834,9 +5832,8 @@ def journal_comparison(m: Model) -> list[Flowable]:
     lead = f"Numbers and hex values aside, {plural(total, 'message')} of the current boot {verb} not appear in the "
     lead += f"previous one{most}."
     return [
-        para(lead, sty_lead),
-        *table(["Message", "Entries", "First", "Matched by"], rows, [318, 50, 50, 94],
-               title="Journal messages new in the current boot", mono=(0,), right=(1,)),
+        para(lead, sty_lead), *table(["Message", "Entries", "First", "Matched by"], rows, [318, 50, 50, 94],
+                                     title="Journal messages new in the current boot", mono=(0,), right=(1,)),
     ]  # fmt: skip
 
 
@@ -6164,7 +6161,7 @@ def cross_checks(m: Model) -> list[list[str]]:
         said, gave = (", ".join(f"{d[k]:,}{NBSP}{k}" for k in keys) for d in (stated, found))
         result = "match" if all(found[k] == stated[k] for k in stated) else f"differs: records give {gave}"
         out.append([f"ry-verify records match its footer ({said})", result])
-    out += exit_check(m.vj) + pairing_checks(m) + install_checks(m)
+    out += exit_check(m.vj) + tested_check(m.vj, "ry-verify", "VJ") + pairing_checks(m) + install_checks(m)
     out.append(read_check("dmesg lines read as messages or continuations", m.br.dmesg_unparsed))
     out.append(read_check("Journal lines read as entries, continuations, or markers", m.br.journal_unparsed))
     if pairs := kernel_pairs(m.br):
@@ -6208,11 +6205,21 @@ def vendor_check(log: JsonlLog, tool: str, tag: str, cpu: str) -> list[list[str]
     return [[f"{tool}'s CPU vendor is the bug report's ({ours})", result]]
 
 
+def tested_check(log: JsonlLog, tool: str, tag: str) -> list[list[str]]:
+    """Return the check of a run's version against the versions TESTED names for its tool, where the log states one."""
+    if (version := log.version) is None:
+        return []
+    low, high = TESTED[tool]
+    span = " to ".join(".".join(map(str, v)) for v in (low, high))
+    result = "match" if low <= version <= high else f"differs: {tag} {log.header_no}, {log.meta('version')}"
+    return [[f"{tool}'s version is one build_report.py was tested with ({span})", result]]
+
+
 def install_checks(m: Model) -> list[list[str]]:
     """Return the checks of a ry-install log: its run summary's rows against its counts, then how it pairs."""
     if (ij := m.ij) is None:
         return []
-    out = []
+    out = tested_check(ij, "ry-install", "IJ")
     if stated := {k.upper(): int(v) for k, v in MATRIX_COUNTS.findall(ij.events.get("MATRIX_RENDERED", (0, ""))[1])}:
         tally = {("N/A" if k == "NA" else k): n for k, n in stated.items()}
         found = {k: ij.tally[k] for k in tally}
@@ -6748,18 +6755,13 @@ def summary(m: Model) -> dict[str, Any]:
     result, exit_text = vj.status
     code = vj.footer.get("exit_code")
     return {
-        "schema": SUMMARY_SCHEMA,
-        "generator": f"build_report.py {__version__}",
-        "day": capture_day(m),
-        "captured": capture_text(m),
-        "machine": m.facts.get("machine", UNKNOWN_MACHINE),
-        "kernel": m.facts.get("kernel", ""),
-        "inputs": inputs,
+        "schema": SUMMARY_SCHEMA, "generator": f"build_report.py {__version__}", "day": capture_day(m),
+        "captured": capture_text(m), "machine": m.facts.get("machine", UNKNOWN_MACHINE),
+        "kernel": m.facts.get("kernel", ""), "inputs": inputs,
         "ry_verify": {"version": vj.meta("version"), "profile": vj.meta("profile"), "mode": vj.meta("mode"),
                       "result": result, "exit": exit_text, "exit_code": code if type(code) is int else None,
                       "totals": vj.totals},
-        "ry_install": install_summary(m.ij),
-        "findings": [finding_summary(f) for f in m.findings],
+        "ry_install": install_summary(m.ij), "findings": [finding_summary(f) for f in m.findings],
         "watch": [{"key": f.key, "kind": f.severity, "title": f.title, "lines": len(f.matches)}
                   for f in m.others if f.severity in ("WATCH", "SETTING")],
         "actions": [{"id": a.aid, "title": a.title, "findings": a.findings, "done_when": a.done_when}
@@ -6812,8 +6814,7 @@ def read_summary(path: Path) -> dict[str, Any]:
 
 def output_path(args: argparse.Namespace, m: Model) -> Path:
     """Return the PDF's absolute path."""
-    default = f"post-boot-log-analysis-{capture_day(m)}{'-brief' if STATE.brief else ''}.pdf"
-    out = (args.out or Path(default)).resolve()
+    out = (args.out or Path(f"post-boot-log-analysis-{capture_day(m)}{'-brief' if STATE.brief else ''}.pdf")).resolve()
     if args.out is None and (kind := out_kind(out)):  # check_args() has checked an --out the user gave
         msg = f"the output {out} names {kind}"
         raise OSError(msg)

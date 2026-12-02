@@ -31,11 +31,11 @@ Run the steps in the directory that holds `build_report.py`. The PDF lands in th
 |---|---|
 | OS | CachyOS or Arch Linux with its own packages (Python 3.14, fish 4.9) runs Quick Start and [Verify](#verify) as written; Arch lacks `cachyos-bugreport.sh`, which only CachyOS's `cachyos-settings` ships |
 | Python | 3.12 or newer; 3.12, 3.13, and 3.14 as tested, which build the same PDF — byte for byte where they link the same zlib build |
-| Libraries | at least ReportLab 5.0, matplotlib 3.11, svglib 2.2, and Pillow 12; ReportLab 5.1.0 and 5.1.2, matplotlib 3.11.2, svglib 2.3.2 and 2.4.0, and Pillow 13.0.0 as tested |
+| Libraries | at least ReportLab 5.0, matplotlib 3.11, svglib 2.2, and Pillow 12; ReportLab 5.1.0, 5.1.2, and 5.1.3, matplotlib 3.11.2, svglib 2.3.2, 2.4.0, and 2.5.0, and Pillow 13.0.0 as tested |
 | Fonts | the 9 IBM Plex TTF files named at the top of the script — `ttf-ibm-plex` on CachyOS and Arch, `fonts-ibm-plex` on Debian |
-| Inputs | `cachyos-bugreport.sh` from cachyos-settings 1:1.4.1-1 as tested, and the layout and redactions it writes in 1.4.2 to 1.4.5; ry-verify 7.265.0 to 7.304.0 as tested; ry-install 7.304.0's log as its source writes it |
+| Inputs | `cachyos-bugreport.sh` from cachyos-settings 1:1.4.1-1 as tested, and the layout and redactions it writes in 1.4.2 to 1.4.5; ry-verify 7.265.0 to 7.305.0 as tested; ry-install 7.304.0 and 7.305.0 logs as their source writes them; [Cross-Checks](#cross-checks) flags a log outside these ranges |
 | Section 3 commands | fish, `sudo`, and systemd's `systemctl`, `journalctl`, and `coredumpctl`; the Wi-Fi P2P task also runs NetworkManager's `nmcli`, and the jack2 task `pacman` |
-| Lint | ruff 0.17.5 to 0.17.6 and ty 0.0.101 to 0.0.115 as tested |
+| Lint | ruff 0.17.5 to 0.17.6, ty 0.0.101 to 0.0.115, and ty 1.0.0 as tested |
 
 ## Usage
 
@@ -89,9 +89,9 @@ The report has a cover, a contents page, 8 sections (9 with a ry-install log), a
 | 6 dmesg | each subsystem's lines per boot phase and after the boot, its lines with failure keywords, and the rules they match; the chart and the messages after the boot; the sources with failure keywords; repeated warnings |
 | 7 Journal | an overview per boot, the timeline, entries by process, repeated warnings, the messages new in the current boot, and the unit failures systemd logged |
 | 8 ry-verify | results by section, failures and warnings grouped by section with ry-verify's hints, and notes |
-| 9 ry-install | with a ry-install log: the run and its result, the run summary with the finding each row makes, and the `FAIL`, `ERR`, and `WARN` records by step and section |
+| 9 ry-install | with a ry-install log: the run and its result, the run summary with the finding each row makes, the `FAIL`, `ERR`, and `WARN` records by step and section, and the manual steps the run leaves |
 | Appendix A | the `INFO` findings, each with what it means |
-| Appendix B | the inputs with their full SHA256, the parser cross-checks, and the method |
+| Appendix B | the inputs with their full SHA256, the parser cross-checks, and the method, including where each finding's advice comes from |
 
 **The cover** — the uptime strip marks the boot phases, the first line of each bug-report finding that calls for action, the ry-verify run, and the bug-report capture. The action checklist gives each action the findings it answers and its completion test.
 
@@ -136,7 +136,7 @@ The report has a cover, a contents page, 8 sections (9 with a ry-install log), a
 
 **Result** — the ry-verify result reads in the words of ry-install's verdict: `PREFLIGHT` for exit `3`; `FAIL` for a counted `FAIL` or `GEN_FAIL`, and for a failing exit the counts do not explain; else `PASS-WITH-WARNINGS` or `PASS`. An interrupted run reads interrupted, and a log without a footer or an exit code reads unknown; in a paired log either is a `LOW` finding, as the checks past the log's last record did not run, and the rerun answers it.
 
-**ry-install log** — the log of an `install` or `install-file` run, with the ry-verify log's header and footer: the parser reads the section markers (`=== … ===`) and progress steps (`PROG_STEP_START`), the run summary's `PHASE_RESULT` rows, its `MATRIX_RENDERED` counts and verdict, and every `OK`, `INFO`, `WARN`, `FAIL`, and `ERR` record but a signal's notice. The result is the run summary's verdict; without one (an `--install-file` run prints none), it reads as ry-verify's does, from the exit and the rows (or, without rows, the `WARN` records), with `FAIL-BOOT-CRITICAL` for exit `4`. An interrupted run reads interrupted, and a log without a footer or an exit code reads unknown.
+**ry-install log** — the log of an `install` or `install-file` run, with the ry-verify log's header and footer: the parser reads the section markers (`=== … ===`) and progress steps (`PROG_STEP_START`), the run summary's `PHASE_RESULT` rows, its `MATRIX_RENDERED` counts and verdict, and every `OK`, `INFO`, `WARN`, `FAIL`, and `ERR` record but a signal's notice; Section 9.3 lists the `INFO` records that open `Manual step:`. The result is the run summary's verdict; without one (an `--install-file` run prints none), it reads as ry-verify's does, from the exit and the rows (or, without rows, the `WARN` records), with `FAIL-BOOT-CRITICAL` for exit `4`. An interrupted run reads interrupted, and a log without a footer or an exit code reads unknown.
 
 ### Pairing
 
@@ -200,6 +200,7 @@ critical temperature · hardware protection
 Appendix B.2 and `--check` report:
 
 - ry-verify's per-phase counts against its result records, its combined totals against its footer, its records against a footer that counts them all, and a finished run's exit code against its counts
+- ry-verify's version against the range [Requirements](#requirements) names as tested
 - every dmesg line as a message, a continuation, or an unread line, and every journal line as an entry, a continuation, a marker, or an unread line
 - the kernel messages paired between dmesg and the journal, which must agree on the kernel start
 - the 7 sections `cachyos-bugreport.sh` writes
@@ -214,6 +215,7 @@ The pairing checks apply where both logs state the fact:
 
 With a ry-install log, they also report:
 
+- its version against the range [Requirements](#requirements) names as tested
 - its run summary's rows against the counts its `MATRIX_RENDERED` record states
 - the CPU vendor it detected against inxi's, and its root file system against the bug report's, else a paired ry-verify log's
 - its version and profile against ry-verify's
@@ -222,6 +224,8 @@ With a ry-install log, they also report:
 ### Quotes and Actions
 
 **Quotes** — quotes keep their line numbers: BR is a line of the bug report, VJ a line of the ry-verify log, IJ a line of the ry-install log, blank lines counted. A message logged once is quoted as logged; repeats are quoted as their template.
+
+**Sources** — a finding's meaning and advice come from its rule in `RULES`, written for this host, or from the ry-verify or ry-install record it quotes; its commands come from that rule's task, the evidence, a rerun, or the hints those tools logged. Nothing is looked up online.
 
 **Actions** — every `HIGH`, `MED`, and `LOW` finding is answered by an action. A failed unit is looked up in its own boot and manager (`journalctl -b -1`, `--user-unit`) by its name as logged, with a masked identifier as `*`; kernel errors are looked up in the warning-level kernel journal.
 
@@ -239,7 +243,7 @@ With a ry-install log, they also report:
 
 ## Privacy and Reliability
 
-**Masking** — identifiers in quotes and in ry-verify and ry-install section names are replaced by placeholders such as `[root UUID]` and `[serial]`: UUIDs, machine and USB4 domain IDs, serials, MAC, IPv4, and IPv6 addresses, home directories, and email addresses. A fact keeps a four-part version such as a firmware's `1.20.3.4`; a quote masks the same string as an IPv4 address. The attachments are not masked — see [Quick Start](#quick-start).
+**Masking** — identifiers in quotes and in ry-verify and ry-install section names are replaced by placeholders such as `[root UUID]` and `[serial]`: UUIDs, machine and USB4 domain IDs, serials, MAC, IPv4, and IPv6 addresses, home directories, and email addresses. A login of three characters or more that a home directory in the ry-verify or ry-install log names reads `<user>` wherever it shows, as `cachyos-bugreport.sh` replaces the user's name in its own log. A fact keeps a four-part version such as a firmware's `1.20.3.4`; a quote masks the same string as an IPv4 address. The attachments are not masked — see [Quick Start](#quick-start).
 
 **Control characters** — ANSI escapes are removed. Other control characters (tab and line feed aside), the Unicode line and paragraph separators, invisible format characters, and the private-use characters U+E000 to U+E002 show as U+FFFD, as do the bytes of a file name that are not UTF-8.
 
