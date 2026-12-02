@@ -3,6 +3,52 @@ Changes for gtr9-postboot-log-analysis
 
 Newest first. Versioning is MAJOR.MINOR.PATCH.
 
+7.35.0
+------
+
+  - ry-install: --install PATH reads a ry-install log (install-*.jsonl, or
+    install-file-*.jsonl) as 7.304.0's source writes it; the PDF attaches it
+  - ry-install: a FAIL row is a MED finding and a WARN row a LOW one; a
+    DEFER row is LOW, or INFO once the captured boot follows the install
+  - ry-install: a boot-critical verdict or a DO NOT REBOOT record is HIGH;
+    without a run summary, FAIL and WARN records make a finding per status
+  - ry-install: an interrupted run, or a log with no footer or exit code, is
+    a LOW finding (key install-unfinished)
+  - ry-install: a log whose CPU vendor or root file system differs is one
+    LOW finding (key install-pairing) in place of its rows' findings
+  - ry-install: a log of another version or profile than ry-verify's, or one
+    that ended after ry-verify started, adds a LOW finding (key install-pair)
+  - report: Section 9 shows the run and its result, the run summary with the
+    finding each row makes, and the FAIL, ERR, and WARN records by step
+  - report: the cover counts the run's FAIL, WARN, and DEFER rows, or its
+    FAIL and WARN records when the log holds no run summary
+  - report: the verdict, key facts, Section 4, the timeline, and Appendix B
+    name the ry-install run
+  - report: B.1 breaks a long file name after a hyphen, dot, or underscore;
+    a ry-verify log with a PID of 5 digits or more broke mid-word
+  - actions: each failing ry-install row is quoted above a rerun as the log
+    ran, after sudo -v; deferred steps add a reboot
+  - actions: a boot-critical failure says to reboot only once a rerun
+    passes; a log of another system lists this system's install logs
+  - checks: B.2 checks the run summary against its MATRIX_RENDERED counts,
+    and the run's CPU vendor, root file system, version, profile, and end
+  - cli: --json adds ry_install and install- finding keys; --compare matches
+    them, or counts them as not compared without this system's install log
+  - cli: --check refuses --out and --no-attach, as it refuses --brief, --json,
+    and --compare; it ignored the file --out named
+  - text: a cut at a run of spaces leaves no space beside the ellipsis and
+    no comma before it, as a cut after one space does
+  - layout: the cover's count strip sizes each column to its label, so
+    GEN_FAIL keeps one line beside the ry-install counts
+  - build: build_report.py is 130 lines shorter (6,996) with ry-install in:
+    each docstring keeps its summary line, and both logs share one reader
+  - docs: the README covers --install, Section 9, and the ry-install
+    findings; Quick Start and Verify pass the newest install log
+  - docs: the README ties a byte-identical PDF to one zlib build; two builds
+    of zlib-ng 1.3.1 compress the same PDF to different bytes
+  - lint: ty 0.0.115 as tested
+
+
 7.34.0
 ------
 
