@@ -1,6 +1,6 @@
 # gtr9-postboot-log-analysis
 
-**Version 7.35.0** · [Changelog](CHANGELOG.md)
+**Version 7.36.0** · [Changelog](CHANGELOG.md)
 
 GTR9 Pro post-boot log analysis for CachyOS. `build_report.py` turns a `cachyos-bugreport.log` and a [ry-verify](https://github.com/ryanmusante/ry-verify) JSONL log, plus optionally a [ry-install](https://github.com/ryanmusante/ry-install) one, into a PDF report. The report leads with the findings, their evidence, and the commands they call for, then covers system health, the boot, dmesg, the journal, the ry-verify results, and the ry-install run. The script holds analysis rules, never results.
 
@@ -10,10 +10,10 @@ GTR9 Pro post-boot log analysis for CachyOS. `build_report.py` turns a `cachyos-
 > The PDF carries the inputs as attachments, with identifiers unmasked — pass `--no-attach` for a PDF that goes to someone else. `cachyos-bugreport.sh` must run as root and then offers to upload its log; answer no.
 
 ```fish
-sudo pacman -S --needed python-reportlab python-matplotlib python-svglib python-pillow ttf-ibm-plex
+sudo pacman -Syu --needed python-reportlab python-matplotlib python-svglib python-pillow ttf-ibm-plex
 chmod +x build_report.py
 sudo cachyos-bugreport.sh
-~/ry-verify/ry-verify.fish --verify
+~/src/ry-verify/ry-verify.fish --verify
 ./build_report.py --bugreport cachyos-bugreport.log --verify (path sort ~/ry-install/logs/*/verify-*.jsonl)[-1] \
     --install (path sort ~/ry-install/logs/*/install-2*.jsonl)[-1]
 ```
@@ -21,7 +21,7 @@ sudo cachyos-bugreport.sh
 Run the steps in the directory that holds `build_report.py`. The PDF lands in the current directory as `post-boot-log-analysis-<capture date>.pdf`; a later run on a capture from the same day overwrites it. If no PDF lands, the exit code and its message say why; see [Exit Codes](#exit-codes).
 
 - `cachyos-bugreport.sh` writes `cachyos-bugreport.log` to the current directory.
-- `~/ry-verify/ry-verify.fish` is where ry-verify's README clones the script when run from the home directory, and ry-verify logs to `~/ry-install/logs/<date>/`.
+- `~/src/ry-verify/ry-verify.fish` is where ry-verify's README clones the script, and ry-verify logs to `~/ry-install/logs/<date>/`.
 - `install-2*.jsonl` matches the full installs' logs, which ry-install writes to the same tree, and leaves out the `install-file-*.jsonl` logs of one-file redeploys, which `--install` also takes. Leave `--install` out to build without Section 9.
 - `uv run build_report.py …` (pacman: `uv`) installs the Python dependencies in place of the pacman packages and needs no executable bit. The fonts still come from `ttf-ibm-plex`.
 
@@ -31,11 +31,11 @@ Run the steps in the directory that holds `build_report.py`. The PDF lands in th
 |---|---|
 | OS | CachyOS or Arch Linux with its own packages (Python 3.14, fish 4.9) runs Quick Start and [Verify](#verify) as written; Arch lacks `cachyos-bugreport.sh`, which only CachyOS's `cachyos-settings` ships |
 | Python | 3.12 or newer; 3.12, 3.13, and 3.14 as tested, which build the same PDF — byte for byte where they link the same zlib build |
-| Libraries | at least ReportLab 5.0, matplotlib 3.11, svglib 2.2, and Pillow 12; ReportLab 5.1.0, 5.1.2, and 5.1.3, matplotlib 3.11.2, svglib 2.3.2, 2.4.0, and 2.5.0, and Pillow 13.0.0 as tested |
+| Libraries | at least ReportLab 5.0, matplotlib 3.11, svglib 2.2, and Pillow 12; ReportLab 5.0.0, 5.0.1, 5.1.0, 5.1.2, and 5.1.3, matplotlib 3.11.0 and 3.11.2, svglib 2.2.0, 2.3.2, 2.4.0, and 2.5.0, and Pillow 12.0.0 and 13.0.0 as tested |
 | Fonts | the 9 IBM Plex TTF files named at the top of the script — `ttf-ibm-plex` on CachyOS and Arch, `fonts-ibm-plex` on Debian |
-| Inputs | `cachyos-bugreport.sh` from cachyos-settings 1:1.4.1-1 as tested, and the layout and redactions it writes in 1.4.2 to 1.4.5; ry-verify 7.265.0 to 7.305.0 as tested; ry-install 7.304.0 and 7.305.0 logs as their source writes them; [Cross-Checks](#cross-checks) flags a log outside these ranges |
+| Inputs | `cachyos-bugreport.sh` from cachyos-settings 1:1.4.1-1 as tested, and the layout and redactions it writes in 1.4.2 to 1.4.7; ry-verify 7.265.0 to 7.308.0 as tested; ry-install 7.306.0 to 7.308.0 logs as tested, and 7.304.0 and 7.305.0 logs as their source writes them; [Cross-Checks](#cross-checks) flags a log outside these ranges |
 | Section 3 commands | fish, `sudo`, and systemd's `systemctl`, `journalctl`, and `coredumpctl`; the Wi-Fi P2P task also runs NetworkManager's `nmcli`, and the jack2 task `pacman` |
-| Lint | ruff 0.17.5 to 0.17.6, ty 0.0.101 to 0.0.115, and ty 1.0.0 as tested |
+| Lint | ruff 0.17.5 to 0.17.6, ty 0.0.101 to 0.0.115, and ty 1.0.0 and 1.1.0 as tested |
 
 ## Usage
 
@@ -93,9 +93,11 @@ The report has a cover, a contents page, 8 sections (9 with a ry-install log), a
 | Appendix A | the `INFO` findings, each with what it means |
 | Appendix B | the inputs with their full SHA256, the parser cross-checks, and the method, including where each finding's advice comes from |
 
-**The cover** — the uptime strip marks the boot phases, the first line of each bug-report finding that calls for action, the ry-verify run, and the bug-report capture. The action checklist gives each action the findings it answers and its completion test.
+**The cover** — the title, verdict, and counts stand on a navy ground, the rest on a white sheet below. The uptime strip marks the boot phases, the first line of each bug-report finding that calls for action, the ry-verify run, and the bug-report capture. The action checklist gives each action the findings it answers and its completion test; one too long for the cover runs onto the next page.
 
 **Every page** — the footer names the generator, the capture date, and the first 8 hex digits of each input's SHA256. Past the cover, the running header names the machine, the `HIGH`, `MED`, and `LOW` counts, and the section.
+
+**Print** — navy and its tints carry the headings, the table heads, the cards, and the charts, and each prints as a gray of its own. A severity reads from its mark or chip — filled, half-filled, or open — never from a color.
 
 **The file** — the PDF opens with its bookmarks shown, names the machine and capture date in its title and the project as its author, and states its language.
 
@@ -229,15 +231,15 @@ With a ry-install log, they also report:
 
 **Actions** — every `HIGH`, `MED`, and `LOW` finding is answered by an action. A failed unit is looked up in its own boot and manager (`journalctl -b -1`, `--user-unit`) by its name as logged, with a masked identifier as `*`; kernel errors are looked up in the warning-level kernel journal.
 
-**ry-verify rerun** — the rerun calls the script by the absolute path its log's header records, else `~/ry-verify/ry-verify.fish`. The rerun follows `sudo -v` when sudo stopped the run or its cache lapsed, or `sudo true` when the stop says `sudo -v` cached nothing. Above a paired log's rerun stand up to 6 of ry-verify's own suggestions and notes, and the checks a lapsed sudo cache skipped; a hint is cited with the record ry-verify logged it under. A record or hint that names a command, after `Run:`, `Install missing:`, a dash, a parenthesis, or a semicolon, is a suggestion; any other hint is a note.
+**ry-verify rerun** — the rerun calls the script by the absolute path its log's header records, else `~/src/ry-verify/ry-verify.fish`. The rerun follows `sudo -v` when sudo stopped the run or its cache lapsed, or `sudo true` when the stop says `sudo -v` cached nothing. Above a paired log's rerun stand up to 6 of ry-verify's own suggestions and notes, and the checks a lapsed sudo cache skipped; a hint is cited with the record ry-verify logged it under. A record or hint that names a command, after `Run:`, `Install missing:`, a dash, a parenthesis, or a semicolon, is a suggestion; any other hint is a note.
 
-**ry-install rerun** — after `sudo -v`, the rerun calls the script by the absolute path its log's header records, else `~/ry-install/ry-install.fish`: bare for the install, or with the header's `--install-file` arguments when they need no mask and fit one line, else a comment naming the header's line. Above it stand up to 6 failing rows, or without a run summary 6 `FAIL` and `WARN` records; deferred steps add a reboot, and a boot-critical failure a note to reboot only once a rerun passes.
+**ry-install rerun** — after `sudo -v`, the rerun calls the script by the absolute path its log's header records, else `~/src/ry-install/ry-install.fish`: bare for the install, or with the header's `--install-file` arguments when they need no mask and fit one line, else a comment naming the header's line. Above it stand up to 6 failing rows, or without a run summary 6 `FAIL` and `WARN` records; deferred steps add a reboot, and a boot-critical failure a note to reboot only once a rerun passes.
 
 **Tasks** — a finding no failure action answers gets its rule's task: for a unit that failed under a redacted name, the Wi-Fi P2P device, a HID joystick, or jack2. An action without commands points at its finding's card.
 
 ### Figures and Missing Data
 
-**Figures** — 5, in grayscale: the boot chart, boot activity by subsystem, dmesg after the boot, the journal timeline (on a log scale once a bar holds 20), and ry-verify results by section. The boot chart covers the burst and the captures up to twice its length, within 600 s of the kernel start; a capture later than the chart or before the kernel start appears in the timeline table only.
+**Figures** — 5, in navy tones: the boot chart, boot activity by subsystem, dmesg after the boot, the journal timeline (on a log scale once a bar holds 20), and ry-verify results by section. The boot chart covers the burst and the captures up to twice its length, within 600 s of the kernel start; a capture later than the chart or before the kernel start appears in the timeline table only.
 
 **Missing data** — a log section without content is one sentence, which counts any lines that could not be read; a journal whose lines could not be read adds its overview table. A journal boot of which no line could be read counts as not read, never as zero. A figure without data is left out, and its section says so.
 
@@ -276,7 +278,7 @@ A function under the rule's key in `RULE_COMMANDS` builds a task's commands from
 ## Verify
 
 ```fish
-sudo pacman -S --needed poppler ruff ty
+sudo pacman -Syu --needed poppler ruff ty
 set -l vj (path sort ~/ry-install/logs/*/verify-*.jsonl)[-1]
 set -l ij (path sort ~/ry-install/logs/*/install-2*.jsonl)[-1]
 ./build_report.py --bugreport cachyos-bugreport.log --verify $vj --install $ij --check

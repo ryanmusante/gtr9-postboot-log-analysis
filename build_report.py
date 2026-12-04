@@ -5,7 +5,7 @@
 # ///
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Ryan Musante
-"""build_report.py 7.35.0 (2026-12-01): analyze a cachyos-bugreport.log and ry-verify and ry-install logs into a PDF."""
+"""build_report.py 7.36.0 (2026-12-03): analyze a cachyos-bugreport.log and ry-verify and ry-install logs into a PDF."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ if TYPE_CHECKING:
 
 # ── SETUP ─────────────────────────────────────────────────────────────
 # Version, exit codes, fonts, command line, preflight, and the shared build state.
-__version__ = "7.35.0"
+__version__ = "7.36.0"
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_PREFLIGHT, EXIT_INTERRUPT = 0, 1, 2, 3, 130  # 130 = 128 + SIGINT, as shells report
 
 
@@ -744,7 +744,7 @@ COUNTS = re.compile(r"\b(ok|fail|warn|gen_fail)=(\d{1,9})\b")
 SCOPE = re.compile(r"\bscope=(static|runtime)\b")  # the phase a VERIFY_RESULT record closes (ry-verify 7.258.0)
 EVENT = re.compile(r"^([A-Z][A-Z0-9_]*): (.*)$", re.DOTALL)  # a structured record, as ROOT_UUID_OK: uuid=…
 RESULT_MODE = "verify"  # the ry-verify mode whose logs hold check results; --check logs none
-TESTED = {"ry-verify": ((7, 265, 0), (7, 305, 0)), "ry-install": ((7, 304, 0), (7, 305, 0))}  # versions, as tested
+TESTED = {"ry-verify": ((7, 265, 0), (7, 308, 0)), "ry-install": ((7, 304, 0), (7, 308, 0))}  # versions, as tested
 META_CLIP = 40  # characters of a header field the report shows: a version, a profile, or a mode
 RELEASE_LIMIT = 64  # characters a kernel release holds at most (the kernel's utsname field), and the report shows
 SECTION_CLIP = 60  # characters of a section name kept; ry-verify's longest is 21
@@ -1727,7 +1727,7 @@ def verify_findings(vj: VerifyLog) -> list[Finding]:
     return out
 
 
-VERIFY_SCRIPT = "~/ry-verify/ry-verify.fish"  # where ry-verify's README clones it, for a header with no usable path
+VERIFY_SCRIPT = "~/src/ry-verify/ry-verify.fish"  # where its README clones it, for a header with no usable path
 
 
 def verify_script(vj: VerifyLog) -> str:
@@ -1902,7 +1902,7 @@ def duration_text(seconds: float) -> str:
     return f"{seconds:,.0f}{NBSP}s"
 
 
-INSTALL_SCRIPT = "~/ry-install/ry-install.fish"  # where ry-install's README clones it, for a header with no usable path
+INSTALL_SCRIPT = "~/src/ry-install/ry-install.fish"  # where its README clones it, for a header with no usable path
 INSTALL_PAIRING = "install-pairing"  # the key of the finding a ry-install log of another system makes
 INSTALL_PAIR = "install-pair"  # the key of the finding a ry-install log that does not pair with ry-verify's makes
 INSTALL_UNFINISHED = "install-unfinished"  # the key of the finding a ry-install run that did not finish makes
@@ -2856,8 +2856,8 @@ def analyze(br: BugReport, vj: VerifyLog, ij: InstallLog | None = None) -> Model
 
 
 # ── FIGURES ───────────────────────────────────────────────────────────
-# Grayscale vector charts: matplotlib, text as paths, through svglib, which drops hatching: grays, outlines, stripes.
-C_INK, C_DARK, C_MID, C_LIGHT = "#1d1d1d", "#3c3c3c", "#8a8a8a", "#c9c9c9"
+# Navy-tone vector charts: matplotlib, text as paths, through svglib, which drops hatching: tones, outlines, stripes.
+C_INK, C_DARK, C_MID, C_LIGHT = "#1a2b4c", "#3b4f73", "#8796b0", "#c8d1df"  # navy tones, each its own gray in print
 CW = 7.1  # chart width in inches: the 512 pt text frame
 FIG_MAX_HEIGHT = 8.0  # inches; a row-scaled chart stops growing here so it fits a page with its caption
 
@@ -2971,7 +2971,7 @@ def clean(ax: Axes, *, grid: bool = True) -> None:
         ax.spines[side].set_visible(b=False)
     ax.tick_params(axis="y", which="both", length=0)  # a log axis has minor ticks too
     if grid:
-        ax.xaxis.grid(visible=True, color="#dcdcdc", lw=0.5)
+        ax.xaxis.grid(visible=True, color="#dde3ec", lw=0.5)
         ax.set_axisbelow(b=True)
 
 
@@ -3807,13 +3807,22 @@ def journal_scale(hist: Axes, peak: int) -> None:
 
 # ── LAYOUT ────────────────────────────────────────────────────────────
 # ReportLab platypus: styles, references, flowables, sections, page templates.
-PALETTE = {  # the report's grays, darkest first: markup takes the hex strings, drawing code the colors below
-    "ink": "#1b1b1b", "dark": "#2d2d2d", "soft": "#3a3a3a", "mute": "#5a5a5a", "faint": "#8a8a8a",
-    "rule": "#a3a3a3", "light": "#e8e8e8", "zebra": "#f4f4f4",
+# The report's colors: markup takes the hex strings, drawing code the colors below. Text keeps to grays, navy and its
+# tints carry the structure, and the cover sets its upper part on a navy ground. Each prints as a gray of its own, so a
+# black-and-white copy keeps every distinction; a severity reads from its mark or chip, never from a hue.
+PALETTE = {
+    "ink": "#1b1b1b", "soft": "#3a3a3a", "mute": "#5a5a5a",  # text, darkest first
+    "navy": "#1a2b4c", "slate": "#56688a", "line": "#c2ccda", "tint": "#e8eef6", "mist": "#f3f6fa",  # structure
+    "ground": "#13213b", "panel": "#213761", "edge": "#3a5179", "steel": "#9eb1cf", "frost": "#d7e0ee",  # the cover
+    "gold": "#d8a23f",  # the cover's accent
 }  # fmt: skip
-INK, DARK, SOFT, MUTE, RULE, LIGHT, ZEBRA = (
-    HexColor(PALETTE[k]) for k in ("ink", "dark", "soft", "mute", "rule", "light", "zebra")
-)
+INK, SOFT, MUTE, NAVY, SLATE, LINE, TINT, MIST, GROUND, PANEL, EDGE, STEEL, FROST, GOLD = (
+    HexColor(PALETTE[k]) for k in (
+        "ink", "soft", "mute", "navy", "slate", "line", "tint", "mist", "ground", "panel", "edge", "steel", "frost",
+        "gold",
+    )
+)  # fmt: skip
+WHITE = colors.white
 HAIR, FINE, FIRM, BAND, BAR = 0.25, 0.6, 1.0, 2.0, 3.2  # pt: separators, inner rules, frames, bands, bars
 PW, PH = letter
 LM = RM = 50  # pt, left and right page margins
@@ -3831,7 +3840,16 @@ PROCESS_ROWS = 20  # journal processes the process table lists; one more row cou
 HOLD_ROWS = 2  # data rows a page split leaves on each side of a table; fewer, and the table moves whole
 WHOLE_TABLE = 220.0  # pt; a table no taller than this moves to the next page whole instead of splitting
 SECTION_ROOM = 160.0  # pt a section or appendix needs left on a page to start there
-COVER_TOP = 44  # pt from the page top to the cover's frame: the 30 pt band and 14 pt of white
+COVER_TOP = 58  # pt from the page top to the cover's frame: its label row and rule above
+ACCENT_W, ACCENT_H = 40.0, 3.0  # pt, the cover's gold accent above the title
+SHEET_INSET = 16.0  # pt the cover's white sheet reaches past the text frame on either side
+SHEET_PAD = 14.0  # pt of white between the sheet's upper edge and its first flowable, as below its last
+SHEET_FOOT = 40.0  # pt from the page bottom to the sheet's lower edge; the cover's footer sits on the ground below it
+SHEET_RADIUS = 7.0  # pt, the sheet's corners
+H1_SIZE = 16.0  # pt, a section heading's title
+H1_BOX = 20.0  # pt, the side of the navy square that carries a section's number or letter
+H1_GAP = 9.0  # pt between that square and the section's title
+CHECKLIST_PAGES = "Action checklist"  # the running header of a page the cover's checklist runs onto
 UNKNOWN_MACHINE = "Unknown machine"  # the cover's and the running header's name for a machine inxi does not name
 # A Paragraph sets the en space as a plain word space; only text drawn directly, as the running header, keeps it.
 NBSP, EN_SPACE = "\u00a0", "\u2002"  # no-break space, en space; a \N{} name would load unicodedata at compile time
@@ -3853,12 +3871,15 @@ sty_body = style("body", spaceAfter=5.5)
 sty_lead = style("lead", parent=sty_body, keepWithNext=1)  # introduces what follows
 sty_bullet = style("bullet", leftIndent=12, bulletIndent=2, spaceAfter=3.2)
 sty_bullet_lead = style("bullet-lead", parent=sty_bullet, keepWithNext=1)  # a list's first bullet, kept with the next
-sty_h1 = style("h1", fontName="Plex-SB", fontSize=15.5, leading=19, spaceBefore=16, spaceAfter=9, keepWithNext=1)
+sty_h1 = style(
+    "h1", fontName="Plex-SB", fontSize=H1_SIZE, leading=20, textColor=NAVY, spaceBefore=18, spaceAfter=11,
+    keepWithNext=1, leftIndent=H1_BOX + H1_GAP,
+)  # fmt: skip
 sty_h2 = style("h2", fontName="Plex-SB", fontSize=10.6, leading=14, spaceBefore=11, spaceAfter=4.5, keepWithNext=1)
 sty_table_title = style("ttl", fontName="Plex-SB", fontSize=8.1, leading=10.8)
 sty_caption = style("cap", fontName="Plex-It", fontSize=7.5, leading=10, textColor=MUTE, spaceBefore=3, spaceAfter=11)
 sty_cover_caption = style("ccap", parent=sty_caption, spaceAfter=0)
-sty_th = style("th", fontName="PlexC-SB", fontSize=7.6, leading=9.5)
+sty_th = style("th", fontName="PlexC-SB", fontSize=7.6, leading=9.5, textColor=WHITE)  # on the navy header row
 sty_th_right = style("th-right", parent=sty_th, alignment=TA_RIGHT)
 TD_FONT, TD_SIZE, TD_LEADING = "PlexC", 7.8, 9.9  # the face, size, and leading of table cells
 sty_td = style("td", fontName=TD_FONT, fontSize=TD_SIZE, leading=TD_LEADING)
@@ -3867,35 +3888,40 @@ TD_MONO = 6.9  # pt, the monospace size of table cells and card evidence
 sty_td_mono = style("tdm", fontName="PlexM", fontSize=TD_MONO, leading=9.1)
 sty_code = style("code", fontName="PlexM", fontSize=CODE_SIZE)  # code_block() sets the leading for its size
 sty_label = style("lab", fontName="PlexC-SB", fontSize=7.4, leading=9.6, textColor=MUTE)
+CARD_LABEL = 6.8  # pt, a card's row labels, set in capitals; card_style() drops each to its value's first baseline
+sty_card_label = style("clab", parent=sty_label, fontSize=CARD_LABEL, leading=9.2, textColor=SLATE)
 CARD_SIZE = 8.0  # pt, a card's value text, in which card() fits a cited record
 sty_card_value = style("cv", parent=sty_td, fontSize=CARD_SIZE, leading=10.6)
 sty_card_meta = style("meta", fontName="PlexC", fontSize=7.4, leading=9.4, textColor=MUTE)
-sty_card_id = style("cid", fontName="PlexM-SB", fontSize=11, leading=13)
+sty_card_id = style("cid", fontName="PlexM-SB", fontSize=11, leading=13, textColor=NAVY)
 sty_card_title = style("ctt", fontName="Plex-SB", fontSize=9.4, leading=12)
 CHIP_FONT, CHIP_SIZE = "PlexC-SB", 6.8  # a chip's label, which chip_width() measures
 sty_chip = style("chip", fontName=CHIP_FONT, fontSize=CHIP_SIZE, leading=8, alignment=TA_CENTER)
 sty_code_label = style("cbl", fontName="PlexC-SB", fontSize=6.8, leading=8.5, textColor=colors.white)
 INFO_SIZE = 7.3  # pt, the meaning text of Appendix A, whose notes break to fit their column
 sty_info_meaning = style("im", parent=sty_td, fontSize=INFO_SIZE, leading=9.4, textColor=MUTE)
-sty_cover_title = style("ct", fontName="Plex-SB", fontSize=25, leading=29, spaceAfter=6)
-sty_cover_line = style("cs", fontSize=10.2, leading=13.5, textColor=MUTE)
-sty_cover_date = style("cs2", parent=sty_cover_line, spaceAfter=12)
+# The cover: its title, verdict, and counts in light tones on the navy ground; its tiles on the white sheet.
+# Running text on the ground sets in Plex Medium: light strokes on a dark ground thin out in print.
+sty_cover_title = style("ct", fontName="Plex-SB", fontSize=30, leading=34, textColor=WHITE, spaceAfter=7)
+sty_cover_line = style("cs", fontName="Plex-Md", fontSize=10.8, leading=14, textColor=FROST)
+sty_cover_date = style("cs2", parent=sty_cover_line, fontSize=9.4, leading=12.5, textColor=STEEL, spaceAfter=18)
 LABEL_FONT, LABEL_SIZE, LABEL_LEADING = "PlexC-SB", 6.6, 8.6  # the cover's labels
-sty_cover_label = style("cl", fontName=LABEL_FONT, fontSize=LABEL_SIZE, leading=LABEL_LEADING, textColor=MUTE)
-sty_verdict_head = style("vh", fontName="Plex-SB", fontSize=12.5, leading=16, spaceAfter=2)
-sty_verdict = style("vb", fontSize=8.6, leading=11.8)
-sty_kpi_group = style("kg", parent=sty_cover_label, textColor=INK, alignment=TA_CENTER)
+sty_cover_label = style("cl", fontName=LABEL_FONT, fontSize=LABEL_SIZE, leading=LABEL_LEADING, textColor=STEEL)
+sty_sheet_label = style("cl2", parent=sty_cover_label, textColor=MUTE)  # a tile's label, on the sheet
+sty_verdict_head = style("vh", fontName="Plex-SB", fontSize=13.5, leading=17, spaceAfter=3, textColor=WHITE)
+sty_verdict = style("vb", fontName="Plex-Md", fontSize=8.6, leading=11.8, textColor=FROST)
+sty_kpi_group = style("kg", parent=sty_cover_label, textColor=FROST, alignment=TA_CENTER)
 KPI_FONT, KPI_SIZE = "Plex-SB", 17.0  # the cover counts' face, and their size while the widest fits its column
-sty_kpi_value = style("kb", fontName=KPI_FONT, fontSize=KPI_SIZE, leading=19, alignment=TA_CENTER)
+sty_kpi_value = style("kb", fontName=KPI_FONT, fontSize=KPI_SIZE, leading=19, alignment=TA_CENTER, textColor=WHITE)
 sty_kpi_label = style("ks", parent=sty_cover_label, alignment=TA_CENTER)
-sty_tile_value = style("hv", fontName="Plex-SB", fontSize=10.5, leading=13)
+sty_tile_value = style("hv", fontName="Plex-SB", fontSize=10.5, leading=13, textColor=NAVY)
 sty_tile_detail = style("hs", fontName="PlexC", fontSize=6.6, leading=8.2, textColor=SOFT)
-sty_contents = style("cth", fontName="Plex-SB", fontSize=15.5, leading=19, spaceAfter=10)
+sty_contents = style("cth", fontName="Plex-SB", fontSize=16, leading=20, textColor=NAVY, spaceAfter=14)
 sty_toc0 = style("tc0", fontName="Plex-SB", fontSize=8.8, leading=11.4)
 sty_toc1 = style("tc1", fontSize=8.2, leading=10.6, leftIndent=16)
 sty_toc0_page = style("tp0", parent=sty_toc0, alignment=TA_RIGHT)
 sty_toc1_page = style("tp1", parent=sty_toc1, leftIndent=0, alignment=TA_RIGHT)
-sty_side_head = style("fh", fontName="Plex-SB", fontSize=9.5, leading=12, spaceAfter=4)
+sty_side_head = style("fh", fontName="Plex-SB", fontSize=9.5, leading=12, spaceAfter=4, textColor=NAVY)
 sty_fig_entry = style("tf", fontSize=7.6, leading=9.8)
 sty_fig_page = style("tfp", parent=sty_fig_entry, alignment=TA_RIGHT)
 sty_guide = style("g", fontSize=7.6, leading=10.2, spaceAfter=4)
@@ -3920,9 +3946,9 @@ def page_of(key: str) -> str:
     return "?"
 
 
-def link(key: str, text: str) -> str:
-    """Return markup linking text to an anchor."""
-    return f'<a href="#{key}" color="{PALETTE["ink"]}">{text}</a>'
+def link(key: str, text: str, color: str = PALETTE["navy"]) -> str:
+    """Return markup linking text to an anchor, in navy unless another color is given."""
+    return f'<a href="#{key}" color="{color}">{text}</a>'
 
 
 def pref(key: str) -> str:
@@ -4113,26 +4139,62 @@ class HPara(Paragraph):
     """Numbered section heading that records its page, bookmark, and outline entry."""
 
     def __init__(self, key: str) -> None:
-        """Compose the heading for a STRUCT key."""
+        """Compose the heading for a STRUCT key: a section's number goes in its square, a subsection's before it."""
         level, number, title = SD[key]
-        self.key, self.level, self.toc = key, level, f"{number}  {title}"
-        face = ' name="Plex-Md"' if level == 0 else ""
-        color = PALETTE["faint"] if level == 0 else PALETTE["mute"]
-        super().__init__(
-            f'<font{face} color="{color}">{number}</font>{EN_SPACE}{escape(title)}', sty_h1 if level == 0 else sty_h2
-        )
+        self.key, self.level, self.number, self.toc = key, level, number, f"{number}  {title}"
+        if level == 0:
+            super().__init__(escape(title), sty_h1)
+        else:
+            super().__init__(f'<font color="{PALETTE["navy"]}">{number}</font>{EN_SPACE}{escape(title)}', sty_h2)
 
     def draw(self) -> None:
-        """Record the page, add the bookmark and outline entry, and draw; level-0 headings get a rule."""
+        """Record the page, add the bookmark and outline entry, and draw; a level-0 heading adds its square and rule."""
         canvas = self.canv
         STATE.anchors[self.key] = canvas.getPageNumber()
         canvas.bookmarkHorizontal(self.key, 0, self.height + 6)  # a link lands just above the heading
         canvas.addOutlineEntry(self.toc, self.key, level=self.level, closed=False)
         super().draw()
         if self.level == 0:
-            canvas.setStrokeColor(INK)
-            canvas.setLineWidth(FIRM)
-            canvas.line(0, -3.5, FW, -3.5)
+            heading_square(canvas, self.number, self.height - H1_SIZE)  # the first line's baseline
+            heading_rule(canvas)
+
+
+class PageTitle(Paragraph):
+    """An unnumbered page title, as Contents, ruled as a section heading is; the running header names its pages."""
+
+    def __init__(self, text: str) -> None:
+        """Compose the title in the contents style."""
+        self.label = text
+        super().__init__(escape(text), sty_contents)
+
+    def draw(self) -> None:
+        """Draw the title and its rule."""
+        super().draw()
+        heading_rule(self.canv)
+
+
+def heading_square(canvas: Canvas, label: str, baseline: float) -> None:
+    """Draw a section's number or letter in white on a navy square, centered on the capitals of the heading's line."""
+    middle, size = baseline + CAP_HEIGHT * H1_SIZE / 2, 11.5
+    canvas.saveState()
+    canvas.setFillColor(NAVY)
+    canvas.roundRect(0, middle - H1_BOX / 2, H1_BOX, H1_BOX, 2.5, stroke=0, fill=1)
+    canvas.setFillColor(WHITE)
+    canvas.setFont("Plex-SB", size)
+    canvas.drawCentredString(H1_BOX / 2, middle - CAP_HEIGHT * size / 2, label)
+    canvas.restoreState()
+
+
+def heading_rule(canvas: Canvas) -> None:
+    """Draw the rule under a section heading or page title: a line across the frame, navy and heavier at its start."""
+    canvas.saveState()
+    canvas.setStrokeColor(LINE)
+    canvas.setLineWidth(FINE)
+    canvas.line(0, -4.5, FW, -4.5)
+    canvas.setStrokeColor(NAVY)
+    canvas.setLineWidth(BAND)
+    canvas.line(0, -4.5, H1_BOX, -4.5)
+    canvas.restoreState()
 
 
 class Anchor(Flowable):
@@ -4158,15 +4220,14 @@ class Anchor(Flowable):
 
 
 def table_style(head: int) -> list[tuple[object, ...]]:
-    """Return the house grid commands: ruled header at row `head` (0, or 1 under a title row), zebra rows below."""
+    """Return the house grid commands: a navy header at row `head` (0, or 1 under a title row), banded rows below."""
     return [
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LINEABOVE", (0, head), (-1, head), FIRM, INK), ("LINEBELOW", (0, head), (-1, head), FINE, INK),
-        ("LINEBELOW", (0, head + 1), (-1, -1), HAIR, RULE), ("BACKGROUND", (0, head), (-1, head), LIGHT),
-        ("ROWBACKGROUNDS", (0, head + 1), (-1, -1), [colors.white, ZEBRA]),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"), ("BACKGROUND", (0, head), (-1, head), NAVY),
+        ("LINEBELOW", (0, head + 1), (-1, -1), HAIR, LINE), ("ROWBACKGROUNDS", (0, head + 1), (-1, -1), [WHITE, MIST]),
         ("LEFTPADDING", (0, head), (-1, -1), CELL_PAD / 2), ("RIGHTPADDING", (0, head), (-1, -1), CELL_PAD / 2),
         ("TOPPADDING", (0, head), (-1, -1), 2.6), ("BOTTOMPADDING", (0, head), (-1, -1), 2.9),
-        ("LINEBELOW", (0, -1), (-1, -1), FIRM, INK),
+        ("TOPPADDING", (0, head), (-1, head), 3.4), ("BOTTOMPADDING", (0, head), (-1, head), 3.4),
+        ("LINEBELOW", (0, -1), (-1, -1), FINE, NAVY),
     ]  # fmt: skip
 
 
@@ -4230,7 +4291,7 @@ def table(
     title: str = "", mono: Sequence[int] = (), right: Sequence[int] = (), spans: Sequence[tuple[Cell, Cell]] = (),
     groups: Mapping[int, str] | None = None,
 ) -> list[Flowable]:  # fmt: skip
-    """Return a house table: an optional numbered title, a ruled zebra grid, and a repeated header."""
+    """Return a house table: an optional numbered title, a navy-headed banded grid, and a repeated header."""
     groups = groups or {}
     check_table(title or "untitled table", head, rows, widths)
     if not rows:
@@ -4243,7 +4304,7 @@ def table(
     commands: list[tuple[object, ...]] = []
     if title:
         STATE.tables += 1
-        number = f'<font color="{PALETTE["mute"]}">Table {STATE.tables}</font>{EN_SPACE}'
+        number = f'<font color="{PALETTE["navy"]}">Table {STATE.tables}</font>{EN_SPACE}'
         caption = Paragraph(number + escape(title), sty_table_title)
         data.insert(0, [[Anchor(f"tab-{STATE.tables}"), caption], *[""] * (len(head) - 1)])
         first = 1
@@ -4282,8 +4343,8 @@ def group_commands(groups: Mapping[int, str], first: int, rows: int) -> list[tup
         row = r + first + 1
         end = (heads[i + 1] if i + 1 < len(heads) else rows) + first  # the group's last row
         commands += [
-            ("SPAN", (0, row), (-1, row)), ("BACKGROUND", (0, row), (-1, row), LIGHT),
-            ("LINEABOVE", (0, row), (-1, row), FINE, INK), ("NOSPLIT", (0, row), (-1, min(row + 1, last))),
+            ("SPAN", (0, row), (-1, row)), ("BACKGROUND", (0, row), (-1, row), TINT),
+            ("LINEABOVE", (0, row), (-1, row), FINE, NAVY), ("NOSPLIT", (0, row), (-1, min(row + 1, last))),
         ]  # fmt: skip
         if end - 1 > row:  # so a page never opens with the group's last record alone
             commands.append(("NOSPLIT", (0, end - 1), (-1, end)))
@@ -4309,7 +4370,8 @@ def continuation(
     return rest
 
 
-CHIP_COLORS = {"HIGH": (INK, colors.white, INK), "MED": (MUTE, colors.white, MUTE), "LOW": (colors.white, INK, INK)}
+# A chip's fill, text, and edge: filled navy, filled slate, or open, as the marks are filled, half-filled, or open.
+CHIP_COLORS = {"HIGH": (NAVY, WHITE, NAVY), "MED": (SLATE, WHITE, SLATE), "LOW": (WHITE, NAVY, NAVY)}
 MARKED = tuple(CHIP_COLORS)  # the severities that call for action, each drawn with its mark
 
 
@@ -4318,13 +4380,13 @@ MARK_SIZE = 5.0  # pt, a severity mark's side: a filled square for HIGH, a half-
 MARK_GAP = 2.5  # pt between a mark and its text
 
 
-def draw_mark(canvas: Canvas, x: float, y: float, severity: str) -> None:
-    """Draw a severity's mark with its lower left corner at (x, y); INFO and the other kinds have none."""
+def draw_mark(canvas: Canvas, x: float, y: float, severity: str, color: Color = INK) -> None:
+    """Draw a severity's mark with its lower left corner at (x, y), in ink or another color; INFO has none."""
     if severity not in MARKED:
         return
     canvas.saveState()
-    canvas.setStrokeColor(INK)
-    canvas.setFillColor(INK)
+    canvas.setStrokeColor(color)
+    canvas.setFillColor(color)
     canvas.setLineWidth(FINE)
     if severity == "MED":
         canvas.rect(x, y, MARK_SIZE / 2, MARK_SIZE, stroke=0, fill=1)
@@ -4335,10 +4397,13 @@ def draw_mark(canvas: Canvas, x: float, y: float, severity: str) -> None:
 class MarkLabel(Flowable):
     """A severity's mark beside its name, left-aligned or centered, on the baseline a one-line Paragraph would use."""
 
-    def __init__(self, text: str, face: tuple[str, float, float], color: Color, *, centered: bool = False) -> None:
-        """Store the label, its face as (font, size, leading), its color, and its alignment."""
+    def __init__(
+        self, text: str, face: tuple[str, float, float], color: Color, *, centered: bool = False, mark: Color = INK
+    ) -> None:
+        """Store the label, its face as (font, size, leading), its color, its alignment, and its mark's color."""
         super().__init__()
         self.text, (self.font, self.size, self.leading), self.color, self.centered = text, face, color, centered
+        self.mark = mark
 
     def label_width(self) -> float:
         """Return the width of the mark, the gap, and the text."""
@@ -4352,7 +4417,7 @@ class MarkLabel(Flowable):
     def draw(self) -> None:
         """Draw the mark centered on the capitals, then the text, on a Paragraph's first baseline (leading - size)."""
         x, base = (self.width - self.label_width()) / 2 if self.centered else 0, self.leading - self.size
-        draw_mark(self.canv, x, base + (CAP_HEIGHT * self.size - MARK_SIZE) / 2, self.text)
+        draw_mark(self.canv, x, base + (CAP_HEIGHT * self.size - MARK_SIZE) / 2, self.text, self.mark)
         self.canv.setFont(self.font, self.size)
         self.canv.setFillColor(self.color)
         self.canv.drawString(x + MARK_SIZE + MARK_GAP, base, self.text)
@@ -4403,31 +4468,35 @@ def card(f: Finding) -> KeepTogether:
     lines = escape(f.lines()) + (f' <font color="{PALETTE["mute"]}">({counts})</font>' if counts else "")
     data: list[list[object]] = [[header, ""], [Paragraph(meta, sty_card_meta), ""]]
     if shown:
-        data.append([Paragraph("Evidence", sty_label), shown])
-    data.append([Paragraph("Lines", sty_label), Paragraph(lines, sty_td)])
-    rows = [("Explanation", fmt(f.explanation, sty_card_value))] if f.explanation else []  # rule text: house markup
-    rows.append(("Action", fmt(f.action, sty_card_value)))
+        data.append([Paragraph("EVIDENCE", sty_card_label), shown])
+    data.append([Paragraph("LINES", sty_card_label), Paragraph(lines, sty_td)])
+    rows = [("EXPLANATION", fmt(f.explanation, sty_card_value))] if f.explanation else []  # rule text: house markup
+    rows.append(("ACTION", fmt(f.action, sty_card_value)))
     if f.notes:  # input text: no house markup
-        rows.append(("Note", "<br/>".join(fit_markup(n, FW - 72, TD_FONT, CARD_SIZE) for n in f.notes)))
-    data += [[Paragraph(k, sty_label), Paragraph(v, sty_card_value)] for k, v in rows]
+        rows.append(("NOTE", "<br/>".join(fit_markup(n, FW - 72, TD_FONT, CARD_SIZE) for n in f.notes)))
+    data += [[Paragraph(k, sty_card_label), Paragraph(v, sty_card_value)] for k, v in rows]
     body = Table(data, colWidths=[62, FW - 62], spaceAfter=9)
     body.setStyle(TableStyle(card_style(f.severity, has_evidence=bool(shown))))
     return KeepTogether([Anchor(f"card-{f.fid}", f"{f.fid}  {f.title}", 2), body])
 
 
 def card_style(severity: str, *, has_evidence: bool) -> list[tuple[object, ...]]:
-    """Return a card's table commands: box and left bar weighted by severity, rules, padding, evidence shading."""
+    """Return a card's table commands: a tinted head, box and left bar weighted by severity, rules, and padding."""
     heavy = severity in ("HIGH", "MED")
+    lines = 3 if has_evidence else 2  # the Lines row; the Explanation, Action, and Note rows follow it
     commands: list[tuple[object, ...]] = [
-        ("SPAN", (0, 0), (-1, 0)), ("SPAN", (0, 1), (-1, 1)), ("BOX", (0, 0), (-1, -1), FIRM if heavy else FINE, INK),
-        ("LINEBEFORE", (0, 0), (0, -1), BAR if heavy else BAND, INK), ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LINEBELOW", (0, 0), (-1, 0), FINE, INK), ("LINEBELOW", (0, 1), (-1, -2), HAIR, RULE),
+        ("SPAN", (0, 0), (-1, 0)), ("SPAN", (0, 1), (-1, 1)), ("BACKGROUND", (0, 0), (-1, 1), TINT),
+        ("BOX", (0, 0), (-1, -1), FIRM if heavy else FINE, NAVY),
+        ("LINEBEFORE", (0, 0), (0, -1), BAR if heavy else BAND, NAVY, "butt"), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LINEBELOW", (0, 1), (-1, 1), FINE, LINE), ("LINEBELOW", (0, 2), (-1, -2), HAIR, LINE),
         ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
         ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3.4),
-        ("TOPPADDING", (0, 0), (-1, 0), 4.5), ("BOTTOMPADDING", (0, 0), (-1, 0), 4.5),
+        ("TOPPADDING", (0, 0), (-1, 0), 4.5), ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
+        ("TOPPADDING", (0, lines), (0, lines), 3 + TD_SIZE - CARD_LABEL),  # a label on its value's first baseline
+        ("TOPPADDING", (0, lines + 1), (0, -1), 3 + CARD_SIZE - CARD_LABEL),
     ]  # fmt: skip
     if has_evidence:
-        commands.append(("BACKGROUND", (1, 2), (1, 2), ZEBRA))
+        commands += [("BACKGROUND", (1, 2), (1, 2), MIST), ("TOPPADDING", (0, 2), (0, 2), 3 + TD_MONO - CARD_LABEL)]
     return commands
 
 
@@ -4495,7 +4564,7 @@ def svgfig(name: str | None, title: str, caption: str) -> list[Flowable]:
     drawing = svg_drawing(name)
     num = len(STATE.figures) + 1
     STATE.figures.append((num, title))
-    head = f'<font name="Plex-SBIt" color="{PALETTE["soft"]}">Figure {num}</font>{EN_SPACE}'
+    head = f'<font name="Plex-SBIt" color="{PALETTE["navy"]}">Figure {num}</font>{EN_SPACE}'
     text = Paragraph(head + fmt(prose(caption), sty_caption), sty_caption)
     return [KeepTogether([Anchor(f"fig-{num}"), Spacer(1, 2), drawing, text])]
 
@@ -4509,8 +4578,8 @@ def code_block(label: str, lines: Sequence[str]) -> list[Flowable]:
     rows = [head, *[[Paragraph(mono_markup(line, CODE_ROOM, size), code)] for line in lines]]
     block = Table(rows, colWidths=[FW], spaceAfter=4)
     commands = [
-        ("BACKGROUND", (0, 0), (-1, 0), DARK), ("BACKGROUND", (0, 1), (-1, -1), ZEBRA),
-        ("BOX", (0, 0), (-1, -1), FINE, INK), ("LEFTPADDING", (0, 0), (-1, -1), 7),
+        ("BACKGROUND", (0, 0), (-1, 0), NAVY), ("BACKGROUND", (0, 1), (-1, -1), MIST),
+        ("BOX", (0, 0), (-1, -1), FINE, NAVY), ("LEFTPADDING", (0, 0), (-1, -1), 7),
         ("TOPPADDING", (0, 0), (-1, 0), 2.5), ("BOTTOMPADDING", (0, 0), (-1, 0), 2.5),
         ("TOPPADDING", (0, 1), (-1, -1), 1.6), ("BOTTOMPADDING", (0, 1), (-1, -1), 1.6),
         ("BOTTOMPADDING", (0, -1), (-1, -1), 5), ("TOPPADDING", (0, 1), (-1, 1), 5),
@@ -4597,17 +4666,18 @@ def verify_target(m: Model) -> str:
 
 
 def verdict_panel(m: Model) -> Table:
-    """Return the cover's verdict box: a black bar beside the verdict head and summary."""
+    """Return the cover's verdict box on the ground: a gold bar beside the verdict head and summary, on lighter navy."""
     head, text = verdict(m)
     body = [
         Paragraph("VERDICT", sty_cover_label),
         Paragraph(fmt(head), sty_verdict_head),
         Paragraph(fmt(text, sty_verdict), sty_verdict),
     ]
-    panel = Table([["", body]], colWidths=[6, FW - 6])
+    panel = Table([["", body]], colWidths=[4, FW - 4])
     commands = [
-        ("BACKGROUND", (0, 0), (0, 0), INK), ("BACKGROUND", (1, 0), (1, 0), ZEBRA), ("LEFTPADDING", (1, 0), (1, 0), 10),
-        ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+        ("BACKGROUND", (0, 0), (0, 0), GOLD), ("BACKGROUND", (1, 0), (1, 0), PANEL),
+        ("LEFTPADDING", (1, 0), (1, 0), 12), ("RIGHTPADDING", (1, 0), (1, 0), 12),
+        ("TOPPADDING", (0, 0), (-1, -1), 9), ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
     ]  # fmt: skip
     panel.setStyle(TableStyle(commands))
     return panel
@@ -4646,7 +4716,7 @@ def kpi_widths(labels: Sequence[str]) -> list[float]:
 
 
 def kpi_strip(m: Model) -> Table:
-    """Return the cover's count strip: findings, watch items, log lines, and the ry-verify and ry-install results."""
+    """Return the cover's count strip, on the ground: findings, watch items, log lines, and the two runs' results."""
     c, t = severity_counts(m), m.vj.totals
     groups: tuple[tuple[str, list[tuple[str, int]]], ...] = (
         ("FINDINGS", [("HIGH", c["HIGH"]), ("MED", c["MED"]), ("LOW", c["LOW"]), ("INFO", c["INFO"])]),
@@ -4664,19 +4734,22 @@ def kpi_strip(m: Model) -> Table:
         row0 += [Paragraph(name, sty_kpi_group), *[""] * (len(g) - 1)]
     value = kpi_style(values, min(widths))
     face = (LABEL_FONT, LABEL_SIZE, LABEL_LEADING)
-    labels = [MarkLabel(k, face, MUTE, centered=True) if k in MARKED else Paragraph(k, sty_kpi_label) for k, _ in items]
+    labels = [
+        MarkLabel(k, face, STEEL, centered=True, mark=WHITE) if k in MARKED else Paragraph(k, sty_kpi_label)
+        for k, _ in items
+    ]
     strip = Table([row0, [Paragraph(v, value) for v in values], labels], colWidths=widths, rowHeights=[13, 22, 12])
     commands: list[tuple[object, ...]] = [
-        ("LINEBELOW", (0, 0), (-1, 0), HAIR, RULE), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LINEBELOW", (0, 0), (-1, 0), HAIR, EDGE), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
         ("LEFTPADDING", (0, 1), (-1, 1), KPI_PAD), ("RIGHTPADDING", (0, 1), (-1, 1), KPI_PAD),
     ]  # fmt: skip
     col = 0
     for name, g in groups:
         end = col + len(g) - 1
-        commands += [("SPAN", (col, 0), (end, 0)), ("BOX", (col, 0), (end, -1), FIRM, INK)]
+        commands += [("SPAN", (col, 0), (end, 0)), ("BOX", (col, 0), (end, -1), FINE, EDGE)]
         if name == "WATCH":
-            commands.append(("BACKGROUND", (col, 0), (end, -1), LIGHT))
+            commands.append(("BACKGROUND", (col, 0), (end, -1), PANEL))
         col = end + 1
     strip.setStyle(TableStyle(commands))
     return strip
@@ -4713,14 +4786,14 @@ def tile_rows(m: Model) -> list[tuple[str, str, str]]:
 
 
 def health_tiles(m: Model) -> Table:
-    """Return the cover's health tiles; there are always at least the error-class and unit-failure tiles."""
+    """Return the cover's health tiles, on the sheet; there are always at least the error-class and unit tiles."""
     cells = [
-        [Paragraph(escape(c.upper()), sty_cover_label), Paragraph(escape(r), sty_tile_value),
+        [Paragraph(escape(c.upper()), sty_sheet_label), Paragraph(escape(r), sty_tile_value),
          Paragraph(esc(prose(clip(e, 44))), sty_tile_detail)] for c, r, e in tile_rows(m)
     ]  # fmt: skip
     tiles = Table([cells], colWidths=[FW / len(cells)] * len(cells))
     commands = [
-        ("LINEABOVE", (0, 0), (-1, 0), BAND, INK), ("LINEBEFORE", (1, 0), (-1, -1), HAIR, RULE),
+        ("LINEABOVE", (0, 0), (-1, 0), BAND, NAVY, "butt"), ("LINEBEFORE", (1, 0), (-1, -1), HAIR, LINE),
         ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 5),
         ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
     ]  # fmt: skip
@@ -4749,10 +4822,11 @@ def toc_sections(m: Model) -> Table:
     rows = []
     for key, level, number, title in shown:
         st, page_st = (sty_toc0, sty_toc0_page) if level == 0 else (sty_toc1, sty_toc1_page)
-        entry = Paragraph(link(key, f"{number}{EN_SPACE}{escape(title)}"), st)
+        text = f'<font color="{PALETTE["navy"]}">{number}</font>{EN_SPACE}{escape(title)}'  # an ink title, navy number
+        entry = Paragraph(link(key, text, PALETTE["ink"]), st)
         rows.append([entry, Paragraph(link(key, page_of(key)), page_st)])
     sections = Table(rows, colWidths=[TOC_W - TOC_GAP - 40, 40])
-    rules = [("LINEABOVE", (0, i), (-1, i), HAIR, RULE) for i, s in enumerate(shown) if s[1] == 0 and i]
+    rules = [("LINEABOVE", (0, i), (-1, i), HAIR, LINE) for i, s in enumerate(shown) if s[1] == 0 and i]
     padding = [("TOPPADDING", (0, 0), (-1, -1), 1.2), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.2)]
     sections.setStyle(TableStyle([*ZERO_PAD[:2], *padding, *rules]))
     return sections
@@ -4781,12 +4855,13 @@ def toc_side(m: Model) -> list[Flowable]:
     side: list[Flowable] = []
     if STATE.fig_ref:
         figs = [
-            [Paragraph(link(f"fig-{n}", f'<font color="{PALETTE["mute"]}">Figure {n}</font>{EN_SPACE}{escape(t)}'),
-                       sty_fig_entry), Paragraph(link(f"fig-{n}", page_of(f"fig-{n}")), sty_fig_page)]
+            [Paragraph(link(f"fig-{n}", f'<font color="{PALETTE["navy"]}">Figure {n}</font>{EN_SPACE}{escape(t)}',
+                            PALETTE["ink"]), sty_fig_entry),
+             Paragraph(link(f"fig-{n}", page_of(f"fig-{n}")), sty_fig_page)]
             for n, t in STATE.fig_ref
         ]  # fmt: skip
         fig_list = Table(figs, colWidths=[width - 22, 22])
-        fig_list.setStyle(TableStyle([*ZERO_PAD[:2], *padding, ("LINEBELOW", (0, 0), (-1, -2), HAIR, RULE)]))
+        fig_list.setStyle(TableStyle([*ZERO_PAD[:2], *padding, ("LINEBELOW", (0, 0), (-1, -2), HAIR, LINE)]))
         side += [Paragraph("Figures", sty_side_head), fig_list, Spacer(1, 14)]
     side.append(Paragraph("How to read this report", sty_side_head))
     tag = "; IJ: a ry-install log line" if m.ij else ""  # a tag only a ry-install log's lines carry
@@ -4796,7 +4871,7 @@ def toc_side(m: Model) -> list[Flowable]:
          Paragraph(fmt(v, sty_level_meaning), sty_level_meaning)] for k, v in SEVERITY_SCALE
     ]  # fmt: skip
     scale = Table(levels, colWidths=[44, width - 44])
-    grid = [*ZERO_PAD[:2], *padding, ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 0), (-1, -2), HAIR, RULE)]
+    grid = [*ZERO_PAD[:2], *padding, ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 0), (-1, -2), HAIR, LINE)]
     scale.setStyle(TableStyle(grid))
     return [*side, Spacer(1, 10), Paragraph("Severity levels", sty_side_head), scale]
 
@@ -4812,31 +4887,50 @@ def toc(m: Model) -> Table:
     commands = [
         ("VALIGN", (0, 0), (-1, -1), "TOP"), *ZERO_PAD,
         ("RIGHTPADDING", (0, 0), (0, 0), TOC_GAP), ("LEFTPADDING", (1, 0), (1, 0), TOC_GAP),
-        ("LINEBEFORE", (1, 0), (1, 0), HAIR, RULE),
+        ("LINEBEFORE", (1, 0), (1, 0), HAIR, LINE),
     ]  # fmt: skip
     outer.setStyle(TableStyle(commands))
     return outer
 
 
+class Sheet(Flowable):
+    """The cover's white sheet: from here to the foot of the page, under the flowables that follow it there."""
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:  # noqa: ARG002, N803
+        """Take the frame's width and the sheet's upper padding."""
+        self.width = availWidth
+        return availWidth, SHEET_PAD
+
+    def draw(self) -> None:
+        """Draw the sheet from this flowable's top down to SHEET_FOOT above the page bottom."""
+        canvas = self.canv
+        bottom = SHEET_FOOT - canvas.absolutePosition(0, 0)[1]  # the page's coordinate, in the flowable's
+        canvas.saveState()
+        canvas.setFillColor(WHITE)
+        canvas.roundRect(-SHEET_INSET, bottom, FW + 2 * SHEET_INSET, SHEET_PAD - bottom, SHEET_RADIUS, stroke=0, fill=1)
+        canvas.restoreState()
+
+
 def _story_cover(m: Model) -> list[Flowable]:
-    """Return the cover page and the contents page."""
+    """Return the cover, its title, verdict, and counts on the ground above the white sheet, and the contents page."""
     captured = capture_text(m)
     return [
-        Spacer(1, 16),
+        Spacer(1, 24),
         Paragraph("Post-Boot Log Analysis", sty_cover_title),
         para(machine_line(m), sty_cover_line),
         para(f"Captured {lit(captured)}" if captured else "Capture time not stated", sty_cover_date),
         verdict_panel(m),
-        Spacer(1, 10),
+        Spacer(1, 12),
         kpi_strip(m),
-        Spacer(1, 14),
+        Spacer(1, 18),
+        Sheet(),
         health_tiles(m),
         *cover_strip(m),
         Spacer(1, 12),
         *cover_checklist(m),
         NextPageTemplate("body"),
         PageBreak(),
-        Paragraph("Contents", sty_contents),
+        PageTitle("Contents"),
         toc(m),
         PageBreak(),
     ]
@@ -5041,7 +5135,7 @@ def cover_checklist(m: Model) -> list[Flowable]:
 
 def tick_box() -> Table:
     """Return an empty tick box for the actions checklist."""
-    return Table([[""]], colWidths=[9], rowHeights=[9], style=[("BOX", (0, 0), (-1, -1), FIRM, INK)])
+    return Table([[""]], colWidths=[9], rowHeights=[9], style=[("BOX", (0, 0), (-1, -1), FIRM, NAVY)])
 
 
 INPUT_NAME_WIDTH = 172  # pt, the File column of the inputs table
@@ -6314,10 +6408,11 @@ class Doc(BaseDocTemplate):
         )  # fmt: skip
         pad = {"leftPadding": 0, "rightPadding": 0, "topPadding": 0, "bottomPadding": 0}
         body = Frame(LM, BOTM, FW, PH - TOPM - BOTM, id="f", **pad)
-        cover = Frame(LM, BOTM, FW, PH - COVER_TOP - BOTM, id="fc", **pad)
-        self.addPageTemplates(
-            [PageTemplate("cover", [cover], onPage=on_cover), PageTemplate("body", [body], onPage=on_body)]
-        )
+        cover = Frame(LM, SHEET_FOOT + SHEET_PAD, FW, PH - COVER_TOP - SHEET_FOOT - SHEET_PAD, id="fc", **pad)
+        self.addPageTemplates([  # a checklist too long for the cover runs onto a body page
+            PageTemplate("cover", [cover], onPage=on_cover, autoNextPageTemplate="body"),
+            PageTemplate("body", [body], onPage=on_body),
+        ])  # fmt: skip
 
     # ReportLab calls these hooks by name: the first before placing a flowable, the second after.
     def handle_keepWithNext(self, flowables: list[Flowable]) -> None:  # noqa: N802
@@ -6334,11 +6429,16 @@ class Doc(BaseDocTemplate):
         super().handle_keepWithNext(flowables)
 
     def afterFlowable(self, flowable: Flowable) -> None:  # noqa: N802
-        """Note the page of each level-0 heading and whether it opens the page."""
+        """Note the page of each level-0 heading and page title, and whether it opens the page."""
         frame = self.frame
-        if isinstance(flowable, HPara) and flowable.level == 0 and frame is not None:
-            top = frame._y1 + frame._height  # frame position is only exposed as attributes
+        if isinstance(flowable, HPara) and flowable.level == 0:
             heading = f"{SD[flowable.key][1]}{EN_SPACE}{SD[flowable.key][2]}"  # as the headings set it
+        elif isinstance(flowable, PageTitle):
+            heading = flowable.label
+        else:
+            return
+        if frame is not None:
+            top = frame._y1 + frame._height  # frame position is only exposed as attributes
             STATE.h1pos.setdefault(self.page, []).append((heading, (top - frame._y) < HEADING_TOP_BAND))
 
 
@@ -6372,32 +6472,57 @@ def capture_text(m: Model) -> str:
     return f"{m.br.captured:%Y-%m-%d %H:%M:%S}" + (f" {zone}" if zone else "")
 
 
-def footer(canvas: Canvas, doc: BaseDocTemplate) -> None:
-    """Draw the footer rule with the generator, the capture date, and the inputs' SHA256 prefixes, and page X of Y."""
+def draw_runs(
+    canvas: Canvas, x: float, y: float, runs: Sequence[tuple[str, str, Color]], *, right: bool = False
+) -> float:
+    """Draw 7 pt text runs, each as (text, font, color), from x or ending at x; return where the last one ends."""
+    if right:
+        x -= sum(stringWidth(text, font, 7) for text, font, _ in runs)
+    for text, font, color in runs:
+        canvas.setFont(font, 7)
+        canvas.setFillColor(color)
+        canvas.drawString(x, y, text)
+        x += stringWidth(text, font, 7)
+    return x
+
+
+def footer(canvas: Canvas, doc: BaseDocTemplate, *, ground: bool = False) -> None:
+    """Draw the footer: the generator, the capture date, and the inputs' SHA256 prefixes, and page X of Y.
+
+    A body page's footer sits under a rule; the cover's, on the ground below the sheet, in the ground's light tones.
+    """
     m = model()
-    canvas.setStrokeColor(RULE)
-    canvas.setLineWidth(HAIR)
-    canvas.line(LM, 40, PW - RM, 40)
-    canvas.setFont("Plex", 7)
-    canvas.setFillColor(MUTE)
+    face, text, number = ("Plex-Md", STEEL, WHITE) if ground else ("Plex", MUTE, NAVY)
+    y = 25 if ground else 29
+    if not ground:
+        canvas.setStrokeColor(LINE)
+        canvas.setLineWidth(HAIR)
+        canvas.line(LM, 40, PW - RM, 40)
     brief = " · brief" if STATE.brief else ""
-    canvas.drawString(LM, 29, f"build_report.py {__version__}{brief} · {capture_label(m)} · {STATE.input_tags}")
-    canvas.drawRightString(PW - RM, 29, f"Page {doc.page} of {STATE.total or '?'}")
+    draw_runs(canvas, LM, y, [(f"build_report.py {__version__}{brief} · {capture_label(m)} · {STATE.input_tags}",
+                               face, text)])  # fmt: skip
+    page = [("Page ", face, text), (str(doc.page), "Plex-SB", number), (f" of {STATE.total or '?'}", face, text)]
+    draw_runs(canvas, PW - RM, y, page, right=True)
 
 
 def on_cover(canvas: Canvas, doc: BaseDocTemplate) -> None:
-    """Decorate the cover: black band with the report name and edition, plus the footer."""
+    """Paint the cover: the navy ground, its label row with the edition, the gold accent, and the footer."""
     canvas.showOutline()  # the bookmarks pane opens with the file
     if STATE.attach:
         attach_inputs(canvas, model())
     canvas.saveState()
-    canvas.setFillColor(INK)
-    canvas.rect(0, PH - 30, PW, 30, stroke=0, fill=1)
-    canvas.setFillColor(colors.white)
-    canvas.setFont("Plex-SB", 7.8)
-    canvas.drawString(LM, PH - 19, "POST-BOOT LOG ANALYSIS")
-    canvas.drawRightString(PW - RM, PH - 19, "BRIEF REPORT" if STATE.brief else "FULL REPORT")
-    footer(canvas, doc)
+    canvas.setFillColor(GROUND)
+    canvas.rect(0, 0, PW, PH, stroke=0, fill=1)
+    canvas.setFont("Plex-SB", 7.4)
+    canvas.setFillColor(STEEL)
+    canvas.drawString(LM, PH - 34, "POST-BOOT LOG ANALYSIS", charSpace=1.2)
+    canvas.setFillColor(GOLD)
+    canvas.drawRightString(PW - RM, PH - 34, "BRIEF REPORT" if STATE.brief else "FULL REPORT", charSpace=1.2)
+    canvas.setStrokeColor(EDGE)
+    canvas.setLineWidth(HAIR)
+    canvas.line(LM, PH - 44, PW - RM, PH - 44)
+    canvas.rect(LM, PH - COVER_TOP - 6 - ACCENT_H, ACCENT_W, ACCENT_H, stroke=0, fill=1)  # gold, above the title
+    footer(canvas, doc, ground=True)
     canvas.restoreState()
 
 
@@ -6462,22 +6587,24 @@ def attach_inputs(canvas: Canvas, m: Model) -> None:
 
 
 def on_body(canvas: Canvas, doc: BaseDocTemplate) -> None:
-    """Decorate a body page: running header with the current section, plus the footer."""
+    """Decorate a body page: the running header (report, machine, tally, section) over its rule, and the footer."""
+    m = model()
     canvas.saveState()
+    lead = f"{report_name()} · "
+    room = (PW - tally_width(m)) / 2 - 2 * TALLY_GAP - LM - stringWidth(lead, "Plex-SB", 7)  # the machine yields first
+    machine = fit_width(m.facts.get("machine", UNKNOWN_MACHINE), "Plex", 7, room)
+    end = draw_runs(canvas, LM, PH - 34, [(lead, "Plex-SB", NAVY), (machine, "Plex", MUTE)])
+    section = STATE.page_section.get(doc.page, "Contents")
     canvas.setFont("Plex", 7)
     canvas.setFillColor(MUTE)
-    name = report_name()
-    room = (PW - tally_width(model())) / 2 - 2 * TALLY_GAP - LM  # a long machine name is cut before the tally
-    left = fit_width(f"{name} · {model().facts.get('machine', UNKNOWN_MACHINE)}", "Plex", 7, room)
-    canvas.drawString(LM, PH - 34, left)
-    section = STATE.page_section.get(doc.page, "Contents")
-    draw_tally(canvas, model(), (LM + stringWidth(left, "Plex", 7), PW - RM - stringWidth(section, "Plex-SB", 7)))
-    canvas.setFont("Plex-SB", 7)
-    canvas.setFillColor(INK)
-    canvas.drawRightString(PW - RM, PH - 34, section)
-    canvas.setStrokeColor(RULE)
+    draw_tally(canvas, m, (end, PW - RM - stringWidth(section, "Plex-SB", 7)))
+    draw_runs(canvas, PW - RM, PH - 34, [(section, "Plex-SB", NAVY)], right=True)
+    canvas.setStrokeColor(LINE)
     canvas.setLineWidth(HAIR)
-    canvas.line(LM, PH - 40, PW - RM, PH - 40)
+    canvas.line(LM, PH - 41, PW - RM, PH - 41)
+    canvas.setStrokeColor(NAVY)
+    canvas.setLineWidth(BAND)
+    canvas.line(LM, PH - 41, LM + H1_BOX, PH - 41)
     footer(canvas, doc)
     canvas.restoreState()
 
@@ -6489,6 +6616,7 @@ def register_fonts(font_dir: Path) -> None:
     for name, stem in FONT_FILES.items():
         pdfmetrics.registerFont(TTFont(name, str(font_dir / f"{stem}.ttf")))
     registerFontFamily("Plex", normal="Plex", bold="Plex-SB", italic="Plex-It", boldItalic="Plex-SBIt")
+    registerFontFamily("Plex-Md", normal="Plex-Md", bold="Plex-SB", italic="Plex-It", boldItalic="Plex-SBIt")
     registerFontFamily("PlexC", normal="PlexC", bold="PlexC-SB", italic="PlexC", boldItalic="PlexC-SB")
     registerFontFamily("PlexM", normal="PlexM", bold="PlexM-SB", italic="PlexM", boldItalic="PlexM-SB")
     vars(rl_config).update(canvas_basefontname="Plex", invariant=1)
@@ -6498,7 +6626,7 @@ def register_fonts(font_dir: Path) -> None:
 
 def page_sections(total: int) -> dict[int, str]:
     """Return the running-header text per page: the section in force at the top of each page."""
-    sections, current = {}, "Contents"
+    sections, current = {}, CHECKLIST_PAGES  # before the contents title, a page holds the cover's checklist
     for page in range(1, total + 1):
         heads = STATE.h1pos.get(page, [])
         if heads and heads[0][1]:

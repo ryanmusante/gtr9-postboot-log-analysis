@@ -3,6 +3,36 @@ Changes for gtr9-postboot-log-analysis
 
 Newest first. Versioning is MAJOR.MINOR.PATCH.
 
+7.36.0
+------
+
+  - ry-verify: follows 7.306.0 to 7.308.0, whose records need no parser
+    change; the README names 7.265.0 to 7.308.0 as tested
+  - ry-install: 7.306.0 to 7.308.0 logs read as 7.305.0's do; B.2 takes
+    7.304.0 to 7.308.0 as tested
+  - actions: a rerun falls back to ~/src/ry-verify/ry-verify.fish or
+    ~/src/ry-install/ry-install.fish, as the READMEs clone them from 7.307.0
+  - layout: the cover sets its title, verdict, and counts on a navy ground;
+    the tiles, uptime strip, and checklist stand on a white sheet below
+  - layout: a section heading opens on a navy square with its number; table
+    heads, card heads, chips, and command bars take navy, rows a light tint
+  - layout: the running header leads with the report's name in navy over a
+    two-weight rule; the footer sets the page number in navy
+  - layout: card labels read in capitals; the card bar and the tile rule end
+    flush with their boxes
+  - layout: a checklist too long for the cover runs onto a body page headed
+    Action checklist; it took the cover's page template again
+  - figures: navy tones replace the grays; each prints as a gray of its own
+  - build: build_report.py is 128 lines longer (7,125)
+  - docs: Quick Start and Verify install with pacman -Syu --needed and call
+    ry-verify from ~/src/ry-verify
+  - docs: the README says how the colors print, and names the library
+    floors and ReportLab 5.0.1 as tested
+  - docs: the README names cachyos-settings 1.4.6 and 1.4.7 among the
+    layouts read; both ship 1.4.5's cachyos-bugreport.sh
+  - lint: ty 1.1.0 as tested
+
+
 7.35.0
 ------
 
@@ -47,8 +77,9 @@ Newest first. Versioning is MAJOR.MINOR.PATCH.
   - rules: systemd 260's wording of a skipped unit counts as boilerplate too;
     an exFAT volume left dirty no longer reads as a FAT one
   - privacy: a login that a home directory in the ry-verify or ry-install
-    log names reads <user> wherever it shows, as cachyos-bugreport.sh masks
-    it; ry-verify's owner checks and ry-install's usermod hint showed it
+    log names reads <user> wherever it shows, as cachyos-bugreport.sh masks it
+  - privacy: ry-verify's owner checks and ry-install's usermod hint showed
+    that login
   - cli: --json adds ry_install and install- finding keys; --compare matches
     them, or counts them as not compared without this system's install log
   - cli: --check refuses --out and --no-attach, as it refuses --brief, --json,
