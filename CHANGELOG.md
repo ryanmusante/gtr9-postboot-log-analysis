@@ -1,10 +1,66 @@
 Changes for gtr9-postboot-log-analysis
 ======================================
 
-Newest first. Versioning is MAJOR.MINOR.PATCH.
+Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
+or for 7.26 to 7.29.
 
-7.36.0
-------
+7.39.0 (2026-12-05)
+-------------------
+
+  - ry-verify: follows 7.309.0, whose records need no parser change; the
+    README names 7.265.0 to 7.309.0 as tested
+  - ry-install: 7.309.0 logs read as 7.308.0's do; B.2 takes 7.304.0 to
+    7.309.0, and the README's Cross-Checks names that range
+  - cli: --out or --json naming a symbolic link exits 2, and a default
+    output name that is one fails the build: an output replaces its target
+    and never writes through a link another user planted
+  - cli: --json naming the --out PDF exits 2, as the other usage errors
+    do; it exited 1 after parsing; a symbolic link loop in either path
+    reaches the build, which reports it, even on Python 3.12
+  - cli: --out naming the --compare summary exits 2; the PDF overwrote that
+    summary and the run exited 0
+  - cli: a signal ignored at startup, as under nohup or for a script's &
+    job, stays ignored; the build ended with exit 130
+  - cli: an interrupt after the summary replaced its target names it with
+    the PDF
+  - cli: a replaced PDF or summary keeps its file mode, as 0600; it came
+    back 0644
+  - parsing: a ry-verify or ry-install log whose last line was cut short
+    (no newline ends it), as a full disk or a kill leaves it, reads without
+    that line; it was rejected whole; a line that is not JSON names its
+    column
+  - ry-install: a log without a run summary takes its FAIL and WARN counts
+    from the footer; an ERR's continuation lines raised the cover's count
+  - ry-install: a run summary row names only its own finding; a log cut
+    off on a row listed a PASS row as a step to fix, a FAIL row twice, or
+    an applied DEFER as waiting for a reboot
+  - actions: the ry-install action for a log without a run summary cites
+    Section 9.2, counts its records past the sixth, and reads 1 deferred
+    step applies
+  - actions: a reason such as (journalctl and dmesg both empty) no longer
+    reads as a suggested command
+  - actions: an --install-file log whose record says the full install
+    enables a unit gets the full install, tested by its run summary; a
+    rerun of the same file left the unit disabled and passed
+  - analysis: kernel messages stamped before the current journal's clock
+    last went back by more than a minute no longer pair; a clock set back
+    after the boot moved the kernel-start estimate; Appendix B.3 says so
+  - layout: a cover count of 100,000 or more keeps to one line; its column
+    widens for it at the smallest size
+  - preflight: a damaged font that divides by zero, or has no name, exits
+    3 as not a TrueType font; it raised a traceback and exited 1
+  - lint: annotations for mypy; the comments on argparse's usage errors,
+    KWin's EACCESS, and the time axis say what the code does
+  - build: build_report.py is 63 lines longer (7,188)
+  - docs: the README names cachyos-settings 1.4.8 among the layouts read; it
+    ships 1.4.5's cachyos-bugreport.sh
+  - docs: the CHANGELOG quotes two log globs and `<user>` as code, dates its
+    two newest entries, adds two build counts, and names the versions with
+    no entry
+
+
+7.36.0 (2026-12-03)
+-------------------
 
   - ry-verify: follows 7.306.0 to 7.308.0, whose records need no parser
     change; the README names 7.265.0 to 7.308.0 as tested
@@ -38,8 +94,9 @@ Newest first. Versioning is MAJOR.MINOR.PATCH.
 
   - ry-verify: follows 7.305.0, whose records need no parser change; the
     README names 7.265.0 to 7.305.0 as tested
-  - ry-install: --install PATH reads a ry-install log (install-*.jsonl, or
-    install-file-*.jsonl) as 7.304.0 and 7.305.0 write it; the PDF attaches it
+  - ry-install: --install PATH reads a ry-install log (`install-*.jsonl`, or
+    `install-file-*.jsonl`) as 7.304.0 and 7.305.0 write it; the PDF
+    attaches it
   - ry-install: a FAIL row is a MED finding and a WARN row a LOW one; a
     DEFER row is LOW, or INFO once the captured boot follows the install
   - ry-install: a boot-critical verdict or a DO NOT REBOOT record is HIGH;
@@ -77,7 +134,8 @@ Newest first. Versioning is MAJOR.MINOR.PATCH.
   - rules: systemd 260's wording of a skipped unit counts as boilerplate too;
     an exFAT volume left dirty no longer reads as a FAT one
   - privacy: a login that a home directory in the ry-verify or ry-install
-    log names reads <user> wherever it shows, as cachyos-bugreport.sh masks it
+    log names reads `<user>` wherever it shows, as cachyos-bugreport.sh
+    masks it
   - privacy: ry-verify's owner checks and ry-install's usermod hint showed
     that login
   - cli: --json adds ry_install and install- finding keys; --compare matches
@@ -250,6 +308,7 @@ Newest first. Versioning is MAJOR.MINOR.PATCH.
 
   - report: the key facts state unread dmesg lines as they state the
     journal's; they read 0 dmesg lines, 79 dmesg lines could not be read
+  - build: build_report.py is 35 lines longer (7,112) over 7.19.0 and 7.19.1
 
 
 7.19.0
@@ -294,6 +353,7 @@ Newest first. Versioning is MAJOR.MINOR.PATCH.
     --check 31 s
   - parsing: inxi's vulnerability rows are read in one pass; a megabyte of
     values of 4,000 letters took --check 29 s
+  - build: build_report.py is 4 lines longer (7,091)
 
 
 7.17.0
