@@ -7,10 +7,12 @@ or for 7.26 to 7.29.
 7.39.0 (2026-12-05)
 -------------------
 
-  - ry-verify: follows 7.309.0, whose records need no parser change; the
-    README names 7.265.0 to 7.309.0 as tested
-  - ry-install: 7.309.0 logs read as 7.308.0's do; B.2 takes 7.304.0 to
-    7.309.0, and the README's Cross-Checks names that range
+  - ry-verify: 7.309.0 logs parse as 7.308.0's do; Appendix B.2's version
+    check and the README take 7.265.0 to 7.309.0 as tested
+  - ry-install: 7.309.0 logs parse as 7.308.0's do; Appendix B.2's version
+    check takes 7.304.0 to 7.309.0 as tested, and the README's Requirements
+    and Cross-Checks now give that same range (7.304.0 and 7.305.0 logs as
+    their source writes them)
   - cli: --out or --json naming a symbolic link exits 2, and a default
     output name that is one fails the build: an output replaces its target
     and never writes through a link another user planted

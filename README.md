@@ -33,7 +33,7 @@ Run the steps in the directory that holds `build_report.py`. The PDF lands in th
 | Python | 3.12 or newer; 3.12, 3.13, and 3.14 as tested, which build the same PDF — byte for byte where they link the same zlib build |
 | Libraries | at least ReportLab 5.0, matplotlib 3.11, svglib 2.2, and Pillow 12; ReportLab 5.0.0, 5.0.1, 5.1.0, 5.1.2, and 5.1.3, matplotlib 3.11.0 and 3.11.2, svglib 2.2.0, 2.3.2, 2.4.0, and 2.5.0, and Pillow 12.0.0 and 13.0.0 as tested |
 | Fonts | the 9 IBM Plex TTF files named at the top of the script — `ttf-ibm-plex` on CachyOS and Arch, `fonts-ibm-plex` on Debian |
-| Inputs | `cachyos-bugreport.sh` from cachyos-settings 1:1.4.1-1 as tested, and the layout and redactions it writes in 1.4.2 to 1.4.8; ry-verify 7.265.0 to 7.309.0 as tested; ry-install 7.306.0 to 7.309.0 logs as tested, and 7.304.0 and 7.305.0 logs as their source writes them; [Cross-Checks](#cross-checks) flags a log outside these ranges |
+| Inputs | `cachyos-bugreport.sh` from cachyos-settings 1:1.4.1-1 as tested, and the layout and redactions it writes in 1.4.2 to 1.4.8; ry-verify 7.265.0 to 7.309.0 as tested; ry-install 7.304.0 to 7.309.0 as tested (7.304.0 and 7.305.0 logs as their source writes them); [Cross-Checks](#cross-checks) flags a log outside these ranges |
 | Section 3 commands | fish, `sudo`, and systemd's `systemctl`, `journalctl`, and `coredumpctl`; the Wi-Fi P2P task also runs NetworkManager's `nmcli`, and the jack2 task `pacman` |
 | Lint | ruff 0.17.5 to 0.17.6, ty 0.0.101 to 0.0.115, and ty 1.0.0 and 1.1.0 as tested |
 
@@ -217,7 +217,7 @@ The pairing checks apply where both logs state the fact:
 
 With a ry-install log, they also report:
 
-- its version against the ranges [Requirements](#requirements) names (7.304.0 to 7.309.0)
+- its version against the range [Requirements](#requirements) names as tested (7.304.0 to 7.309.0)
 - its run summary's rows against the counts its `MATRIX_RENDERED` record states
 - the CPU vendor it detected against inxi's, and its root file system against the bug report's, else a paired ry-verify log's
 - its version and profile against ry-verify's
