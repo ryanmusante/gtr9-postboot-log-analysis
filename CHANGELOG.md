@@ -2,7 +2,247 @@ Changes for gtr9-postboot-log-analysis
 ======================================
 
 Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
-or for 7.26 to 7.29.
+7.26 to 7.29, 7.37, or 7.38.
+
+7.40.0 (2026-12-09)
+-------------------
+
+  - ry-verify: 7.310.0 logs parse as 7.309.0's do; Appendix B.2's version
+    check and the README take 7.265.0 to 7.310.0 as tested
+  - ry-install: 7.310.0 logs parse as 7.309.0's do; Appendix B.2's version
+    check and the README take 7.304.0 to 7.310.0 as tested
+  - cli: a usage error with stderr closed prints nothing; it printed
+    argparse's usage on stdout
+  - cli: --help, --version, and a usage error into a broken pipe or a full
+    disk exit as documented, not 120 with a Python notice; --help or
+    --version text that a closed, full, or broken stdout cannot take exits
+    1, as ry-install and ry-verify do with a full or broken one
+  - cli: --out or --json ending in /. or /.. names a directory, a usage
+    error; /. wrote a regular file named after the directory, and /.. exited
+    1
+  - cli: the scratch file for a replaced PDF or summary is created with that
+    file's mode, such as 0600, and no group bits, then takes that file's
+    group and ACL where the user can set the group, or else a new file's
+    group with no more access than other users and no ACL, so no other user
+    can open it while the report is written; the scratch file was created as
+    a new file is, as 0644, and the ACL was dropped
+  - cli: SOURCE_DATE_EPOCH with a blank or newline around its digits exits
+    2, as the README says of any value but a whole number; the README and
+    the usage error name the 20-digit cap
+  - cli: an output directory without search permission fails the build
+    before the layout runs, as a read-only one does; it failed after the
+    layout, naming a hidden scratch file
+  - cli: the chart directory is made and removed with interrupts deferred,
+    so a second Ctrl-C, or a closed terminal's second SIGHUP, waits until it
+    is gone; the run left /tmp/postboot-report-* with its charts
+  - cli: the early signal handlers are in place before contextlib loads, so
+    Ctrl-C, SIGTERM, or SIGHUP while contextlib, stat, and the later modules
+    load exits 130 with its message; it printed a KeyboardInterrupt
+    traceback or exited 143 or 129
+  - cli: main() called from another program gives back the caller's SIGINT,
+    SIGTERM, and SIGHUP handlers and its unraisable hook; it left its own,
+    so the caller's Ctrl-C was only recorded
+  - cli: --json counts each finding's inxi lines, as its card does; a
+    finding with inxi lines alone, as jack2 beside PipeWire, counted no
+    evidence
+  - cli: --help or --version with stdout closed prints nothing, as a usage
+    error with stderr closed does; it printed its text on stderr
+  - cli: a signal after an output has replaced its target ends only a script
+    run with os._exit(130); a program that imported the script gets main()'s
+    130 and its handlers back
+  - cli: a script run runs the atexit hooks before os._exit(), so matplotlib
+    removes the cache directory it made in /tmp when HOME was unusable;
+    every build left one there
+  - preflight: a font file whose checksums fail, or whose cmap names a glyph
+    past its maxp count, is no TrueType font (exit 3), in --check too;
+    damaged glyph data passed and the build died with a traceback
+  - preflight: a missing Python module exits 3 with stderr a broken pipe or
+    a full disk too, not 120; a program that imports the script still gets
+    SystemExit(3)
+  - parsing: without a capture time, as a German date line leaves it, the
+    newest journal entry stands in for it, in the year that puts it within
+    half a year of the ry-verify start; each entry took the latest year at
+    most a day after that start, so a ry-verify log from an earlier boot
+    passed the pairing check
+  - parsing: inxi's CPU model ends at the socket that admin mode prints
+    before bits:; the Hardware key fact read "CPU … 8060S socket: FP11"
+  - checks: Appendix B.2's tested-version check flags a ry-verify or
+    ry-install log whose version is not three numbers, as 7.309, shown as
+    written, or null, shown as ?; such a log got no version row
+  - ry-install: the hardware-mismatch warning an override logs makes no
+    finding, and the ry-install done test sets it aside, as for ry-verify
+  - ry-install: a log of another system reads on the cover, in the Section 9
+    lead, and in Appendix B.3 as making no finding from its rows or records;
+    it named its rows only
+  - ry-install: the Section 9 lead of a log of another profile says
+    ry-verify checks what its own profile deploys, and of one that ended
+    after ry-verify started adds no such clause; both named the version
+  - actions: a failed unit's journalctl pattern tries only the cuts short
+    enough to fit the command; a 100,000-character unit name in a journal
+    entry took --check 20 s
+  - actions: the failed unit's name in the unit action stops at 400
+    characters, as a quote does; it printed whole, so a 100,000-character
+    name in a journal entry added 19 pages
+  - actions: an action without commands points at its finding's card by page
+    alone; Section 3 said no command applied, though the sched_ext card's
+    action is a journalctl command
+  - actions: the ry-install action reads "Run ry-install to its end" for an
+    interrupted or unfinished run with no failing step; it read "Fix the
+    failing ry-install steps"
+  - report: --compare counts an earlier bug-report finding whose lines were
+    all in a log this run lacks, a dmesg without the boot or an empty
+    journal, as not compared, not as resolved
+  - report: --compare counts an earlier install-pairing finding as not
+    compared when this run reads no ry-install log, and an install-pair or
+    install-pairing one this run cannot judge, with a ry-verify log of
+    another boot or machine, as not compared too; all were named resolved
+  - report: --compare names an earlier summary as from another machine only
+    when inxi names the machine in both runs; it did so when either named
+    none
+  - report: the cover's error-class tile shows a dash when neither log holds
+    a line, as Table 4 does, and keeps "dmesg only" beside a count of unread
+    dmesg lines; it said the classes were checked
+  - report: the uptime strip's caption names the acting findings it leaves
+    out, those without a time since kernel start
+  - report: Appendix B.3 names the finding per status that the FAIL and WARN
+    records of a log without a run summary make, and the one of an
+    interrupted run or of a log without a footer or exit code
+  - report: the CPU vulnerabilities row counts an itlb_multihit KVM
+    mitigation, which inxi prints without its "Mitigation: ", as mitigated;
+    it counted as unknown
+  - report: an input attaches under the next free numbered name when its own
+    and the numbered one are taken; it replaced that input's attachment
+  - report: once dmesg has lost the boot, the abnormal-reset class reads a
+    dash in Table 4's dmesg column and leaves the cover tile's count of
+    checked classes, as the README's Lost boot paragraph now says; it read
+    0, checked and clean, though only the boot's dmesg states the previous
+    reset
+  - report: a ry-verify failure's row in Section 8.2 carries its first 3
+    hints and the notes list the rest; about 18 long hints made the row
+    taller than a page and the build failed
+  - report: the Register and Appendix A show a dash for a journal boot of
+    which no line could be read; they printed 0
+  - report: --compare counts an earlier full install's ry-install findings
+    as not compared when this run reads an --install-file log; they read
+    resolved
+  - rules: the shutdown window leaves out the previous boot's entries
+    stamped before its clock last went back by more than a minute, as
+    Appendix B.3 now says; a clock set back during a short session moved the
+    window off the stop sequence
+  - rules: btrfs's "BTRFS: error (device …) in …" line, printed as btrfs
+    forces the file system read-only, is a storage error; it matched no
+    rule, so the error class read 0 and --compare called an earlier storage
+    finding resolved
+  - dmesg: a btrfs line with state letters, as after an error, or in the
+    "BTRFS: error (device …) in" form takes its device as its source; one
+    device took two rows in Section 6.2
+  - dmesg: repeated warnings take First and Last from the earliest and the
+    latest line, as Sections 6.1 and 6.2 do; lines stored out of time order
+    showed First after Last
+  - dmesg: the BORE line matches without the parenthesized name, as
+    CachyOS's BORE patches for 6.12, 6.18, and 7.3 print it; the scheduler
+    row named no BORE on those kernels
+  - journal: the overview's Entries cell for a boot of which no line could
+    be read counts its unread lines alone; it read "0; 1 line unread"
+  - journal: a boot's span in the key facts, the timeline, and the journal
+    overview ends at its last entry after its clock last went back by more
+    than a minute, as the kernel start and the shutdown window take it; a
+    clock set back during the previous boot ran that boot's span past this
+    boot's kernel start
+  - boot: a burst that runs to dmesg's last line is cut there unless the
+    capture comes 30 s or more later, so userspace reads as at least its
+    span (≥), and the boot caption says why
+  - boot: the burst's 600 s window runs from the latest start of init, root
+    mount, or root switch; it ran from the kernel start, so a root switch
+    just before 600 s, as after a slow disk passphrase, cut userspace short
+  - boot: an XFS root that replays its log after an unclean shutdown marks
+    Root mounted at "Ending recovery", as a clean mount does at "Ending
+    clean mount"; it got none
+  - boot: BOOT_MIN_SPAN floors only the boot chart's span; a burst that ends
+    before 1 s is reported where it ends, as is its Userspace phase; it read
+    1.00 s
+  - figures: a journal timeline panel draws at most 60 bars, unless even
+    day-wide bars would be more; one whose entries straddled a bar edge drew
+    61
+  - figures: the subsystem, after-boot, and journal timeline captions say
+    when a row holds more lines or seconds than its tick limit; they said
+    one tick per line or second throughout
+  - layout: a word holding U+FFFD in a table cell is measured as it is set,
+    in Plex Sans, so it breaks after a separator, not mid-run
+  - layout: Appendix A sets an INFO finding's title as the register does, so
+    its U+FFFD shows; the condensed face dropped it
+  - layout: the PDF starts from ReportLab's shipped settings, as the charts
+    start from matplotlib's defaults, so RL_* variables,
+    ~/.reportlab_settings, and a reportlab_settings module change nothing,
+    as Environment Overrides now says; RL_pageCompression=0 gave an
+    uncompressed PDF
+  - privacy: quotes mask an IPv4 address after //, as a URL's host, before a
+    port, as in sshd@3-10.0.0.2:22-…, or after a word that only ends in v,
+    as in dev: 10.0.0.1; four numbers after -, :, a single /, or inxi's v:
+    stay a version, as the README now says
+  - privacy: quotes mask an IPv6 address after a label's colon, as in
+    addr:2001:db8::1 or src:fe80::1, and one with an IPv4 tail after six
+    groups or after any :: prefix, ::FFFF: included; they were kept
+  - privacy: an email address that holds the login, or whose name
+    cachyos-bugreport.sh redacted, reads [email]; a login reads `<user>`
+    after the identifiers are masked, so one that is also a hex word, as
+    cafe, no longer splits a UUID or an IPv6 address, and no placeholder
+    changes
+  - privacy: quotes drop an 8-bit CSI, an OSC, DCS, SOS, PM, or APC string,
+    7- or 8-bit, and an escape such as tput sgr0's ESC ( B, as they drop a
+    CSI; their remnants showed, and an identifier right after one was kept
+  - privacy: every format character shows as U+FFFD, tag characters and
+    number signs among them; 138 were left, and the PDF dropped them unseen
+  - privacy: a ry-install section name in a Section 9.2 heading is sanitized
+    as a quote is; escape remnants showed there and its controls were
+    dropped unseen
+  - privacy: a FAT or exFAT volume ID and an NTFS serial read [UUID] after
+    UUID=, by-uuid/, or a unit name's by\x2duuid-, as the ESP's in a failed
+    systemd-fsck unit
+  - privacy: a /dev/disk/by-id name, a drive's model and serial or its WWN
+    or EUI, reads [serial] up to its -partN, in a path and in a unit name;
+    the serial showed in quotes, Section 7.6, and the journalctl action
+  - privacy: an email address whose local part ends in a redacted login, as
+    john.<username-redacted>@example.com, is masked whole; john. stayed
+  - privacy: a MAC address in IEEE's dash form, or in a NIC's name by MAC,
+    as enx00e04c680001, is masked; the P2P action names no device from a
+    masked name
+  - privacy: a NetworkManager keyfile's name in a system-connections path, a
+    Wi-Fi network's SSID unless renamed, is masked as [connection]
+  - lint: the comments on COMMENT_RUNS, a finding's anchor, INSTALL_ANCHOR,
+    JsonlLog.events, and the font preflight say what the code does
+  - lint: ruff.toml names C901 among the rules --select ALL adds, as
+    install_action() and main() now reach a complexity of 11, one past
+    mccabe's default limit
+  - lint: section_title()'s docstring names ry-install section names too,
+    RANGES_CLIP's comment both the BR and the VJ ranges it clips, and the
+    cleanup comment what the block guarantees
+  - build: build_report.py is 276 lines longer (7,464)
+  - docs: Requirements names cachyos-settings 1.4.9 as tested, with its
+    cachyos-bugreport.sh in CachyOS
+  - docs: Quick Start and Verify split the two fish lines README.pdf wrapped
+    mid-command, and references to the report's sections say so
+  - docs: the README's JSON Summary key example reads
+    install-FAIL-services-enable-units, as ry-install names the check; the
+    reruns name a script under a home directory with ~, as the actions print
+    it
+  - docs: Requirements says Cross-Checks flags a ry-verify or ry-install log
+    outside its tested range, and that a bug report states no
+    cachyos-settings version, so only its 7 sections are checked; --brief
+    names the contents page in the option list and its --help
+  - docs: the CHANGELOG names 7.37 and 7.38 among the versions with no
+    entry, and splits the 7.39.0 ry-install action bullet by the log it
+    concerns
+  - docs: the README names the script's __future__ import, beside its signal
+    import, as a time a signal is Python's to handle; it named the signal
+    import alone
+  - docs: Privacy and Reliability names every place a quote keeps four
+    dotted numbers as a version: after a letter, a digit, _, ., or inxi's
+    v:, before a letter, a digit, _, or a fifth number, and after -, :, or a
+    single / unless a port follows; it named -, :, a single /, and v: alone
+  - docs: the Lint row names ty 1.3.0 as tested, the ty CachyOS's pacman
+    installs
+
 
 7.39.0 (2026-12-05)
 -------------------
@@ -37,8 +277,9 @@ or for 7.26 to 7.29.
     off on a row listed a PASS row as a step to fix, a FAIL row twice, or
     an applied DEFER as waiting for a reboot
   - actions: the ry-install action for a log without a run summary cites
-    Section 9.2, counts its records past the sixth, and reads 1 deferred
-    step applies
+    Section 9.2 and counts its records past the sixth
+  - actions: the ry-install action for one pending DEFER row reads 1
+    deferred step applies
   - actions: a reason such as (journalctl and dmesg both empty) no longer
     reads as a suggested command
   - actions: an --install-file log whose record says the full install

@@ -23,10 +23,14 @@ ignore = ["D203", "D213", "PLR2004", "PLC0415", "RUF001"]
 #   COM812      trailing commas are the formatter's call
 #   T201        print is the command-line output
 #   SLF001      ReportLab internals: the frame position, table cells, grouped
-#               flowables, and the canvas's document
+#               flowables, and the canvas's document; and atexit's
+#               _run_exitfuncs(), which leave() and interrupt() run before
+#               os._exit()
 #   DTZ001, DTZ007, DTZ901
 #               journal and capture times are naive wall-clock, as the logs
 #               print them
+#   C901        install_action() and main() reach a complexity of 11, one past
+#               mccabe's default limit of 10
 
 [lint.pylint]
 # table() takes one keyword per layout option (8 arguments, 3 positional), and
