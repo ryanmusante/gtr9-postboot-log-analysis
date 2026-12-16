@@ -4,6 +4,431 @@ Changes for gtr9-postboot-log-analysis
 Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
 7.26 to 7.29, 7.37, or 7.38.
 
+7.41.0 (2026-12-16)
+-------------------
+
+  - ry-verify: 7.311.0 logs parse as 7.310.0's do; Appendix B.2's version
+    check and the README take 7.265.0 to 7.311.0 as tested
+  - ry-install: 7.311.0 logs parse as 7.310.0's do; Appendix B.2's version
+    check and the README take 7.304.0 to 7.311.0 as tested
+  - ry-install: a run is placed before or during the captured boot only
+    where its end, read in its own UTC offset and in ry-verify's, falls on
+    one side of the kernel start, as ry-install Findings now says, and the
+    timeline times it from the kernel start only then; after a daylight
+    saving end, an install that ended 5 min before the boot read "ended 55
+    min into the boot", and Appendix B.2 said it ended during the boot
+  - ry-install: a log of another system gives its end as logged; it read
+    "ended 5 min before the kernel start of the captured boot" beside "its
+    log comes from another root file system"
+  - ry-install: without a kernel-start estimate, a run that ended before the
+    previous boot's last journal entry ended before the captured boot, so
+    its DEFER row is INFO and the checklist asks for no reboot; the row
+    stayed LOW and the checklist asked for one, though the bug report's
+    previous-boot journal ran past the install
+  - ry-install: a log without a run summary titles its FAIL or WARN record
+    finding by the records it cites, and by the footer's count only when it
+    cites none; two WARN records under a footer's warn=1 read "ry-install
+    WARN record"
+  - ry-install: a run summary row without its closing quote is read in one
+    pass; one that repeated "' result=PASS evidence='" 16,000 times took
+    --check 24 s
+  - cli: --compare refuses a summary whose ry_install is a non-empty string,
+    a non-zero number, true, or a non-empty list, exiting 1 with its
+    no-summary message; such a summary ended the build in an AttributeError
+    traceback
+  - cli: a build that cannot import a module matplotlib or svglib needs, as
+    numpy or lxml, exits 3 naming it and its pacman package, or the error's
+    own text when it names none, as the README's exit-3 row now says; it
+    died with a traceback and exit 1
+  - cli: a value ReportLab rejects as it loads, from an `RL_*` variable,
+    ~/.reportlab_settings, or a reportlab_settings module, exits 1 with one
+    line giving ReportLab's reason; it printed a Python traceback
+  - cli: Ctrl-C, SIGTERM, or SIGHUP as main() installs its handlers exits
+    130 with its message, and a program that imported the script gets its
+    handlers back; it printed a KeyboardInterrupt traceback, and the program
+    kept the script's SIGINT handler
+  - cli: an output that is another user's file in a sticky directory, as
+    /tmp, fails the build before the layout runs; it failed after the
+    layout, naming a hidden scratch file, and with --json there the PDF had
+    already replaced its target
+  - cli: a PDF or summary that replaces a file without an ACL, or a file of
+    another group, drops the ACL its scratch file took from the directory's
+    default, as the README's Outputs paragraph says; it kept that ACL, so a
+    user the ACL named could read a 0640 report
+  - cli: main() called from another program gives svglib back its own
+    `<use>` expansion caps; svg_drawing() left them at sys.maxsize, so the
+    program's later conversions ran without svglib's guards
+  - parsing: a ry-install run-summary result or verdict stops at 40
+    characters, as a version, profile, or mode does, and README Limits say
+    so; a forged 2,000-character result or 20,000-character verdict passed
+    --check and failed the build with a flowable too large for its page
+  - parsing: a ry-verify or ry-install log whose footer landed, once space
+    freed, on the line of a record a full disk cut short reads that footer
+    and leaves the cut record out, as the README now says; the whole log was
+    refused (exit 1)
+  - parsing: a Feb 29 journal entry takes the latest leap year at most a day
+    after the capture time, up to 8 years back (the gap across 2100); when
+    that year lay 4 or more years back, as for a capture early in a leap
+    year, the line was unread
+  - parsing: inxi's numbered items from 100 up, as repo servers and core
+    speeds, read "100:" as inxi prints them without color; the IRC color
+    code's digits stuck to the number, as "12100 https://…"
+  - parsing: the root mount and root switch milestones read a line's first
+    4,096 characters, as the README says; another file system's mount line
+    that named the root UUID past them set the root mount's time
+  - checks: Appendix B.2's kernel-message row counts the earlier messages a
+    clock step left out; it counted only those kept
+  - checks: Appendix B.2 and --check name each bug-report section held more
+    than once, as joined reports hold: how many later blocks it has, the
+    lines they start at, and that they are not read; the sections row read
+    match while a second dmesg or journal block went unread
+  - checks: a kernel command line token cachyos-bugreport.sh redacted, as
+    `resume=UUID=<uuid-redacted>`, excuses only the ry-verify rows it could
+    hide, as Cross-Checks now says; any one such token but root='s excused
+    every row ry-verify saw active, so a ry-verify log of another command
+    line paired
+  - checks: without a kernel-start estimate, a ry-verify log that started
+    before the previous boot's last journal entry is an earlier boot's, and
+    Appendix B.2 and --check show the comparison; it passed every pairing
+    check, so its records made findings and its OK records lowered others
+  - checks: a ry-verify start and a ry-install end are also read as stamped
+    before a step forward of the journal's clock that the kernel-start
+    estimate leaves out; a ry-verify run is an earlier boot's, and a
+    ry-install run is placed before or during the boot, only where every
+    reading puts it there, as the README now says, and Appendix B.2's
+    ry-verify start row names that reading where it alone places the run in
+    the boot
+  - actions: an --install-file log whose record says the full install adds a
+    package, as the nft(8)-absent record does, gets the full install, tested
+    by its run summary; it got a rerun of the same file, which found the
+    bytes unchanged and passed with nftables still absent
+  - actions: an --install-file post-hook record that leaves its change to
+    the next boot or login, as a NetworkManager restart deferred over Wi-Fi,
+    adds a reboot, tested by ry-verify after it, unless the captured boot
+    started after the run; it got a rerun of the same file, which skipped
+    the post-hook and passed with nothing applied
+  - actions: from ry-install 7.311.0, the post-hook records of the
+    systemd-resolved, NetworkManager, environment.d, or WirePlumber file
+    keep the rerun, which in the same boot retries the apply an earlier run
+    left owed in ~/ry-install/pending-apply; a NetworkManager restart
+    deferred over Wi-Fi, which the retry defers again, one skipped because
+    NetworkManager is not installed, which leaves nothing owed, and the
+    records of a run that could not write that list keep the reboot
+  - actions: a 7.311.0 rerun that stays beside a NetworkManager restart
+    deferred over Wi-Fi, as for a cut run, sets that warning aside in its
+    test, as the rerun retries the restart and defers it again; the test
+    could not pass in that boot
+  - actions: any other --install-file post-hook record, as a key sysctl
+    --system rejected or a governor or ruleset live until reboot only under
+    a masked unit, gets a ry-verify run after acting on it by hand; it got a
+    rerun of the same file, which skipped the post-hook and passed
+  - actions: a ry-install run-summary row whose check ends in "records" is
+    quoted once above the rerun, and the action points at Section 9.1; it
+    was quoted twice and pointed at Section 9.2
+  - actions: an --install-file header whose argv holds an item that is no
+    string gets the comment naming the header's line; the rerun printed
+    --install-file without its path, which ry-install refuses
+  - actions: a ry-install log of ry-verify's version and profile that ended
+    after ry-verify started is answered by the ry-verify rerun alone, after
+    a reboot and a new bug report that follow any ry-install rerun the
+    checklist asks for; the action reran ry-install: the whole install, or
+    the same --install-file
+  - actions: the ry-verify rerun's sudo-lapse comment reads "ry-verify
+    skipped checks once its sudo cache lapsed" and cites the lapse records;
+    it counted each record as one skipped check, though ry-verify logs one
+    WARN per lapse and skips the rest of the list
+  - actions: the Wi-Fi P2P task counts the devices past the 6 it lists, as
+    the core-dump action counts its rest; it left them out uncounted
+  - analysis: the kernel-start estimate leaves out the kernel messages
+    stamped before the current journal's clock last stepped either way,
+    found also where a message's bounds share no time with those of the
+    messages since the step before; a step forward (the start of daylight
+    saving time, an NTP step of a clock that ran behind), one back by a
+    minute or less, or the end of daylight saving time in an hour without
+    entries left no estimate, so the ry-verify start check, the uptime
+    strip's captures, and the DEFER rows' placement were lost
+  - report: without a kernel-start estimate, the timeline puts a wall-clock
+    time up to the previous boot's last journal entry ahead of the boot's
+    milestones, so a ry-install or ry-verify run of the previous boot sits
+    in time order; such a run sorted after the milestones
+  - report: the timeline labels a ry-install run without an end stamp
+    "ry-install run starts", as it labels ry-verify's; it read "ry-install
+    run"
+  - report: a duration reads 2 min, 2 h, or 2 d where it rounds to two of
+    that unit; 119.5 s read "120 s", 7,170 to 7,199 s "120 min", and 47.5 to
+    48 h "48 h"
+  - report: Appendix B.3 says a ry-install log of another machine or
+    installation makes one LOW finding in place of all its others; it named
+    its rows' and records' alone
+  - report: --compare counts an earlier ry-install finding of a step that
+    this run's run summary marks SKIP (the steps after a boot-critical
+    failure, for one) as not compared, as the README now says; it read
+    resolved, though the step did not run
+  - report: --compare gives a ry-verify log of another boot or machine as
+    the reason the earlier install-pair and install-pairing findings are not
+    compared when this run reads an --install-file log, beside that log's
+    reason for the rest; it gave the --install-file reason for all
+  - report: the --compare line says "this run's ry-verify log comes from
+    another boot or machine"; it said "this run's log", though a run reads
+    two or three logs
+  - report: --compare names no other machine for a summary whose machine is
+    blank; it read "from another machine, :"
+  - report: the ry-verify chart draws the 40 sections with the most FAIL,
+    GEN_FAIL, and WARN records, its panel titles still counting each phase
+    whole, and its caption counts the rest; Sections 8.2 and 9.2 list 40
+    sections, then a row counting the rest by line, as README Limits say;
+    build time grew faster than the section count, and 150 more sections of
+    one WARN each in both logs took 14 s and 33 pages, now 7 s and 22
+  - report: the cover's count strip shows a dash over DMESG or JOURNAL for a
+    log of which no line could be read, as Section 4.2's error-class table
+    does and the README's Cover row now says; it showed 0
+  - report: the cover's count strip gives the WATCH column room for its name
+    whenever the labels and counts alone fit the strip; with wide counts, as
+    ry-verify's FAIL, WARN, and GEN_FAIL at 999,999,999, WATCH wrapped as
+    "WATC" over "H"
+  - report: the action checklist's outline entry and Section 3's page
+    reference follow a checklist that moves whole to the page after the
+    cover, and Section 3 says to tick an action in the checklist; both
+    pointed to the cover, which held none of it
+  - report: the contents page's MED level names a failed ry-install step
+    beside a failed ry-verify check; it named the ry-verify check alone,
+    though ry-install's FAIL rows and records make MED findings
+  - report: a verdict whose head names only the GEN_FAIL that ry-verify
+    counted past its records opens its LOW count with "Also,"; it read
+    "Another LOW finding" after a head that named no finding
+  - report: the abnormal-reset class reads a dash in the journal columns of
+    Section 4.2's table, and the lead says a dash also marks a log the class
+    never reaches; they read 0, checked and clean, though the captured
+    journal holds warning to alert and the kernel states the previous reset
+    at info level
+  - report: Section 2.1's lead says "the ry-verify finding is" or "the
+    ry-install finding is" for a single finding; it said "findings are"
+  - report: Section 9.2 says above its table that a section lists its first
+    20 rows when one is cut, as Section 8.2 does; it gave no lead
+  - report: Appendix B.3's boot-phase note gives the burst's 600 s window, a
+    capture 30 s or more past dmesg's last line as a pause, and the cut at
+    the window's last line without one, as the README does; it said only
+    that the burst ends at its first 30 s pause after the last milestone
+  - report: Appendix B.3 says quotes outside the message tables keep their
+    line numbers; it said all quotes did
+  - rules: the storage-errors card checks the drive with sudo nvme smart-log
+    (nvme-cli, which ry-install adds), or with sudo smartctl -a after sudo
+    pacman -Syu smartmontools; it named smartctl -a alone, which neither
+    stock CachyOS nor ry-install installs
+  - rules: the redacted-unit card inspects a user unit with systemctl --user
+    status; it named systemctl status alone, which asks the system manager
+    and does not find a user unit
+  - rules: an amdgpu error or kfd notice, or an audit denial or failed
+    result, is no boilerplate wherever in the line the error stands, so its
+    failure keywords count; a line that named amdgpu or audit again after
+    the error, as 'apparmor="DENIED" audit(…)', passed as boilerplate
+  - dmesg: subsystems whose earliest lines share a time follow the order of
+    those lines in the charts and tables that list subsystems; the tie went
+    by each subsystem's first line in the file, which can follow the other's
+    earliest line when dmesg stores lines out of time order
+  - dmesg: a block-layer error named outside the storage rule's list, as
+    "operation not supported error, dev sda, sector …", takes its device as
+    its source in Section 6.2; it took its first word, so an "operation" row
+    merged two devices and split a device's errors from its own row
+  - journal: Section 7.6 reads a systemd unit failure logged without a PID
+    as the system manager's, as the redacted-unit action's command does; it
+    read it as the user manager's
+  - boot: Wi-Fi associating inside the burst's 600 s window, which runs from
+    the latest start of init, root mount, or root switch, holds the burst
+    open; past 600 s from the kernel start it did not, so after a slow disk
+    passphrase userspace ended at the pause before the association, which
+    counted as after the boot
+  - figures: the uptime strip leaves out a finding's current-journal lines
+    above the first one known to follow the journal's last clock step, and
+    its caption names a finding so left without a time; a core dump stamped
+    an hour ahead before NTP set the clock back drew past the capture
+  - figures: the journal timeline draws the current boot on the wall clock
+    once its clock stepped, and the caption says "wall clock, which stepped
+    during this boot"; it timed every entry from the kernel start, so
+    entries stamped before a step back sat an hour late and the bars
+    widened, and those before a step forward drew before the start
+  - layout: ReportLab runs no ~/.reportlab_mods file or reportlab_mods
+    module as it loads, as Environment Overrides now says; either ran before
+    the settings reset, so one that set the producer changed the PDF
+  - privacy: an extension-less NetworkManager keyfile name with a quote
+    inside, as Joe's iPhone or Chris' Net, is masked whole in ry-verify's
+    permission lines and NetworkManager's load line, and one that a line
+    feed inside a record ends is masked; the name ended at its first quote,
+    so the rest of the SSID showed, and one with no quote before a line feed
+    showed whole
+  - privacy: a serial, a /dev/disk/by-id name, a home directory, or an email
+    address that an ANSI escape splits is masked whole, but for some cuts in
+    one that holds the login; part of it showed beside the placeholder. A
+    login that an escape splits reads `<user>`; it was never masked
+  - privacy: a tab or line feed in a ry-verify or ry-install version,
+    profile, or mode shows as U+FFFD; a line feed split a --check line, so a
+    log could print lines of its own
+  - privacy: a ry-install finding's key in the JSON summary is built from
+    its masked check, as its title is; a check that named a login, an email
+    address, a UUID, or an IP or MAC address put it in the key. ry-install's
+    own checks keep their keys
+  - privacy: ry-verify and ry-install logs that name more than 32 home
+    directories between them exit 1, under --check too; every quote was
+    masked against each login they named, so a log naming thousands slowed
+    --check and the build by seconds
+  - privacy: a section name is masked before its case changes as well as
+    after, and a ry-install one before it is cut at 60 characters; names
+    were lowercased before masking, and ry-install ones cut first, so a
+    heading showed part of a UUID, a FAT volume ID, a USB serial, or a login
+    that opened the name
+  - privacy: a dmesg source's first word is masked before it is cut at 40
+    characters, so sources that differ only in a masked identifier share a
+    row; it was cut first, and Section 6.2 showed part of a UUID in a
+    by-uuid path or a luks name
+  - quotes: a message or section name longer than 4,096 characters is masked
+    up to its last blank within them, not whole, before a quote, a header
+    field, or a heading cuts it to 400, 40, or 60 characters, unless it
+    holds a character that opens an ANSI escape; masking a 4 MB message
+    whole took seconds for each quote of it
+  - lint: install_action()'s docstring says the FAIL and WARN records of a
+    log without a run summary stand in for its rows
+  - lint: INSTALL_BOOT_CRITICAL's comment names the full install's boot
+    cascade beside --install-file's, and InstallLog's docstring the frame
+    both tools write; they named --install-file's and ry-verify's alone
+  - lint: fix_start()'s docstring says it returns a parenthesized fix's
+    opening parenthesis; it said where the command starts
+  - lint: unjudged()'s docstring names every case it covers; it left out the
+    --install-file log
+  - lint: inxi_blocks()'s docstring names the Drive-1 entry it returns
+    beside inxi's top-level blocks
+  - lint: out_kind()'s docstring names no regular file, not no file, among
+    what an output must not replace, and ruff.toml's PLR2004 reason names
+    record_rows()'s tuple index
+  - lint: the comments on MONO_ADVANCE, KPI_SIZE, and KPI_MIN_SIZE, and the
+    docstrings of mono_esc(), hidden(), and verify_target(), say what the
+    code does
+  - lint: message_template()'s docstring says a first word with a letter
+    before a space keeps its numbers
+  - lint: burst_end() drops a max() that never applied, and phase_lines()'s
+    docstring says it returns line counts
+  - lint: comment()'s docstring says a word longer than a line is broken
+    inside it and what keep does, and plan_actions()'s that an action may
+    have no commands
+  - lint: tile_rows()'s comment names Section 4.2's table; it named Table 4
+  - lint: footer()'s docstring names the ry-verify date the footer falls
+    back to, as README Every page does
+  - build: build_report.py is 316 lines longer (7,780)
+  - docs: the README's Rules and Adding Rules and Appendix B.3 state the
+    mitigation's device conditions for covers="ids" rules only, as the code
+    applies them: the record or the sub-heading above it names each device,
+    and each evidence line names one; they stated them for every mitigation,
+    refused only evidence that named no device at all, and had the record
+    itself name each device
+  - docs: ry-install Findings says the register links the record-count
+    findings of a log without a run summary to Section 9.2; it said "the
+    section"
+  - docs: the README says a ry-verify suggestion is a FAIL or WARN record's
+    fix after a dash, parenthesis, or semicolon, or a hint's command after
+    Run:, Install missing:, or a dash before sudo; it gave hints the
+    records' rule
+  - docs: the ry-verify rerun paragraph names the record that stopped the
+    run and the count of suggestions and notes past the sixth
+  - docs: both rerun paragraphs say a header's script path falls back to
+    ~/src/… when it needs a mask, holds whitespace other than a space, or
+    does not fit one line; they named only a path that is not absolute
+  - docs: the ry-install rerun paragraph says up to 6 FAIL and WARN rows
+    stand above the rerun, or above the reboot or ry-verify run in its
+    place; it said failing rows
+  - docs: Pairing says a ry-install log of another machine or installation
+    makes one LOW finding in place of every other the log would make, its
+    result's and its pairing's with ry-verify too; it named its rows' and
+    records' alone
+  - docs: Privacy and Reliability says U+FFFD also stands for a byte that is
+    not UTF-8 in an input and for a lone surrogate from a JSON escape; it
+    named only a file name's bytes
+  - docs: Privacy and Reliability names the forms machine IDs and serials
+    are masked in, a journal path's machine ID, a USB serial number, and a
+    /dev/disk/by-id name's drive serial, and says a URL's host is masked as
+    an IPv4 address but kept as a host name; it said machine IDs, serials,
+    and a URL's host were masked
+  - docs: the README's --install-file rule for --compare leaves out
+    install-pair and install-pairing, which concern the logs' pairing rather
+    than the install's outcome; it counted every earlier ry-install finding
+    as not compared
+  - docs: the README's --compare paragraph names the mode in the earlier
+    summary's ry_install among the fields it reads; it left it out, though
+    the --install-file rule depends on it
+  - docs: Limits name the 160-character cut of a record or hint quoted in a
+    sentence, a finding's note, or a command comment, and the 60 to 160 of
+    the record before a hint in a comment, the 60 and 90 of a run-summary
+    row's check and evidence in a command comment, the 90 of a pause-table
+    line, and the process table's 20 processes; they named 400 for every
+    quote and no process cap
+  - docs: the --compare bullet says the line under the register names the
+    first 8 resolved findings, each title cut to 70 characters, and counts
+    the rest; it read as naming them all
+  - docs: Limits say that a row of 3 or more ry-verify records, and the
+    records a last row counts, keep all their hints in the notes; they said
+    every failure's row ends with its first 3 hints
+  - docs: the README's Cover row says the cover counts a ry-install log
+    without a run summary by the FAIL and WARN counts its footer states,
+    else by its records but the DO NOT REBOOT banner; it said by its FAIL
+    and WARN records
+  - docs: the README names unread dmesg and journal lines wherever the
+    report totals the log's dmesg lines or the log's or a boot's journal
+    entries, the cover's count strip aside; it said wherever dmesg lines or
+    journal entries are counted, which took in the strip, the counts by
+    subsystem and by process, and a finding's counts, none naming them
+  - docs: the README's ry-verify log paragraph lists the summary lines that
+    close each phase and the run ("Results: …", "Combined (…)") among the
+    lines that are no results; the list left them out
+  - docs: the README says a last JSONL line is left out when no newline ends
+    it and it does not parse; it said any last line without a newline was,
+    though a whole record is kept
+  - docs: Exit Codes lists under exit 1 the default PDF name naming a
+    directory, a symbolic link, anything else that is not a regular file, or
+    an input, and --json naming it; only the exit-2 row named such cases,
+    for --out and --json
+  - docs: Requirements says CachyOS runs Quick Start and Verify as written,
+    and Arch, which lacks cachyos-bugreport.sh, builds the report and runs
+    Verify on a bug report and logs copied from a CachyOS system; it said
+    Arch ran both as written, then that it lacked the script
+  - docs: --install in Usage names `install-2*.jsonl` for a full install's
+    log, beside `install-file-*.jsonl`; it offered `install-*.jsonl`, which
+    matches the redeploys' logs too
+  - docs: The Report says the PDF title takes the ry-verify start's date
+    when the bug report states no capture date, else undated, and the footer
+    labels that date as the ry-verify run's; it named the capture date alone
+  - docs: Print says a severity reads from its mark, filled, half-filled, or
+    open, or from its chip's word; it said the chips were filled,
+    half-filled, or open too, though the MED chip is filled slate
+  - docs: Quotes says a card quotes its evidence lines as logged and the
+    message tables of Sections 6 and 7 quote repeats as their template,
+    giving counts, not line numbers; it said every quote kept its line
+    numbers and repeats read as their template
+  - docs: the CHANGELOG's 7.40.0 entry says a replaced output's scratch file
+    never starts out with a wider mode than that file, and takes or leaves
+    out that file's ACL; it said no other user could open the scratch file
+    while the report was written, and gave it that file's ACL or none,
+    though a directory's default ACL stayed
+  - docs: the CHANGELOG's 7.40.0 entry leaves stat out of the modules a
+    signal can interrupt as they load, keeps install-pair and
+    install-pairing out of the findings an --install-file run leaves not
+    compared, and keeps the README's exit 1 for a value ReportLab rejects;
+    it named stat, counted those two as not compared, and said such settings
+    changed nothing
+  - docs: the CHANGELOG's 7.40.0 entry names the error-class table Section
+    4.2's, and says the cover tile shows its dash when no line was read; it
+    named Table 4, a number that changes from run to run, and said when
+    neither log held a line
+  - docs: the CHANGELOG files 7.40.0's BORE fix under parsing, as the
+    scheduler section's probe, quotes its btrfs error line one way, and
+    quotes `<username-redacted>` and `__future__` as code; it filed the fix
+    under dmesg and quoted the line two ways, and GitHub dropped the one
+    token and set the other as a bold future
+  - docs: the CHANGELOG quotes the report and tool text five older bullets
+    cite, keeps 7.35.0 within 76 columns, gives its privacy change one
+    bullet, and adds the words two bullets lacked (ASPM record, the README)
+  - docs: the CHANGELOG spells startup and cachyos-settings as the code
+    does, and names 7.35.0's zlib-ng builds by the version they report; it
+    named zlib-ng 1.3.1, which is no zlib-ng release
+
+
 7.40.0 (2026-12-09)
 -------------------
 
@@ -21,11 +446,11 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
     error; /. wrote a regular file named after the directory, and /.. exited
     1
   - cli: the scratch file for a replaced PDF or summary is created with that
-    file's mode, such as 0600, and no group bits, then takes that file's
-    group and ACL where the user can set the group, or else a new file's
-    group with no more access than other users and no ACL, so no other user
-    can open it while the report is written; the scratch file was created as
-    a new file is, as 0644, and the ACL was dropped
+    file's mode, such as 0600, and no group bits, so its mode never starts
+    out wider than that file's, then takes that file's group and any ACL it
+    has where the user can set the group, or else a new file's group with no
+    more access than other users and without that file's ACL; the scratch
+    file was created as a new file is, as 0644, and the ACL was dropped
   - cli: SOURCE_DATE_EPOCH with a blank or newline around its digits exits
     2, as the README says of any value but a whole number; the README and
     the usage error name the 20-digit cap
@@ -36,9 +461,9 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
     so a second Ctrl-C, or a closed terminal's second SIGHUP, waits until it
     is gone; the run left /tmp/postboot-report-* with its charts
   - cli: the early signal handlers are in place before contextlib loads, so
-    Ctrl-C, SIGTERM, or SIGHUP while contextlib, stat, and the later modules
-    load exits 130 with its message; it printed a KeyboardInterrupt
-    traceback or exited 143 or 129
+    Ctrl-C, SIGTERM, or SIGHUP while contextlib and the later modules load
+    exits 130 with its message; it printed a KeyboardInterrupt traceback or
+    exited 143 or 129
   - cli: main() called from another program gives back the caller's SIGINT,
     SIGTERM, and SIGHUP handlers and its unraisable hook; it left its own,
     so the caller's Ctrl-C was only recorded
@@ -66,6 +491,9 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
     passed the pairing check
   - parsing: inxi's CPU model ends at the socket that admin mode prints
     before bits:; the Hardware key fact read "CPU … 8060S socket: FP11"
+  - parsing: the scheduler section's BORE line matches without the
+    parenthesized name, as CachyOS's BORE patches for 6.12, 6.18, and 7.3
+    print it; the scheduler row named no BORE on those kernels
   - checks: Appendix B.2's tested-version check flags a ry-verify or
     ry-install log whose version is not three numbers, as 7.309, shown as
     written, or null, shown as ?; such a log got no version row
@@ -99,9 +527,9 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
   - report: --compare names an earlier summary as from another machine only
     when inxi names the machine in both runs; it did so when either named
     none
-  - report: the cover's error-class tile shows a dash when neither log holds
-    a line, as Table 4 does, and keeps "dmesg only" beside a count of unread
-    dmesg lines; it said the classes were checked
+  - report: the cover's error-class tile shows a dash when no line of either
+    log was read, as Section 4.2's table does, and keeps "dmesg only" beside
+    a count of unread dmesg lines; it said the classes were checked
   - report: the uptime strip's caption names the acting findings it leaves
     out, those without a time since kernel start
   - report: Appendix B.3 names the finding per status that the FAIL and WARN
@@ -113,18 +541,18 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
   - report: an input attaches under the next free numbered name when its own
     and the numbered one are taken; it replaced that input's attachment
   - report: once dmesg has lost the boot, the abnormal-reset class reads a
-    dash in Table 4's dmesg column and leaves the cover tile's count of
-    checked classes, as the README's Lost boot paragraph now says; it read
-    0, checked and clean, though only the boot's dmesg states the previous
-    reset
+    dash in the dmesg column of Section 4.2's table and leaves the cover
+    tile's count of checked classes, as the README's Lost boot paragraph now
+    says; it read 0, checked and clean, though only the boot's dmesg states
+    the previous reset
   - report: a ry-verify failure's row in Section 8.2 carries its first 3
     hints and the notes list the rest; about 18 long hints made the row
     taller than a page and the build failed
   - report: the Register and Appendix A show a dash for a journal boot of
     which no line could be read; they printed 0
-  - report: --compare counts an earlier full install's ry-install findings
-    as not compared when this run reads an --install-file log; they read
-    resolved
+  - report: --compare counts an earlier full install's ry-install findings,
+    install-pair and install-pairing aside, as not compared when this run
+    reads an --install-file log; they read resolved
   - rules: the shutdown window leaves out the previous boot's entries
     stamped before its clock last went back by more than a minute, as
     Appendix B.3 now says; a clock set back during a short session moved the
@@ -134,14 +562,11 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
     rule, so the error class read 0 and --compare called an earlier storage
     finding resolved
   - dmesg: a btrfs line with state letters, as after an error, or in the
-    "BTRFS: error (device …) in" form takes its device as its source; one
+    "BTRFS: error (device …) in …" form takes its device as its source; one
     device took two rows in Section 6.2
   - dmesg: repeated warnings take First and Last from the earliest and the
     latest line, as Sections 6.1 and 6.2 do; lines stored out of time order
     showed First after Last
-  - dmesg: the BORE line matches without the parenthesized name, as
-    CachyOS's BORE patches for 6.12, 6.18, and 7.3 print it; the scheduler
-    row named no BORE on those kernels
   - journal: the overview's Entries cell for a boot of which no line could
     be read counts its unread lines alone; it read "0; 1 line unread"
   - journal: a boot's span in the key facts, the timeline, and the journal
@@ -174,8 +599,8 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
   - layout: the PDF starts from ReportLab's shipped settings, as the charts
     start from matplotlib's defaults, so RL_* variables,
     ~/.reportlab_settings, and a reportlab_settings module change nothing,
-    as Environment Overrides now says; RL_pageCompression=0 gave an
-    uncompressed PDF
+    as Environment Overrides now says, though a value ReportLab rejects
+    still exits 1 as it loads; RL_pageCompression=0 gave an uncompressed PDF
   - privacy: quotes mask an IPv4 address after //, as a URL's host, before a
     port, as in sshd@3-10.0.0.2:22-…, or after a word that only ends in v,
     as in dev: 10.0.0.1; four numbers after -, :, a single /, or inxi's v:
@@ -203,7 +628,7 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
     or EUI, reads [serial] up to its -partN, in a path and in a unit name;
     the serial showed in quotes, Section 7.6, and the journalctl action
   - privacy: an email address whose local part ends in a redacted login, as
-    john.<username-redacted>@example.com, is masked whole; john. stayed
+    `john.<username-redacted>@example.com`, is masked whole; john. stayed
   - privacy: a MAC address in IEEE's dash form, or in a NIC's name by MAC,
     as enx00e04c680001, is masked; the P2P action names no device from a
     masked name
@@ -233,9 +658,9 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
   - docs: the CHANGELOG names 7.37 and 7.38 among the versions with no
     entry, and splits the 7.39.0 ry-install action bullet by the log it
     concerns
-  - docs: the README names the script's __future__ import, beside its signal
-    import, as a time a signal is Python's to handle; it named the signal
-    import alone
+  - docs: the README names the script's `__future__` import, beside its
+    signal import, as a time a signal is Python's to handle; it named the
+    signal import alone
   - docs: Privacy and Reliability names every place a quote keeps four
     dotted numbers as a version: after a letter, a digit, _, ., or inxi's
     v:, before a letter, a digit, _, or a fifth number, and after -, :, or a
@@ -278,8 +703,8 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
     an applied DEFER as waiting for a reboot
   - actions: the ry-install action for a log without a run summary cites
     Section 9.2 and counts its records past the sixth
-  - actions: the ry-install action for one pending DEFER row reads 1
-    deferred step applies
+  - actions: the ry-install action for one pending DEFER row reads "1
+    deferred step (IJ n) applies"
   - actions: a reason such as (journalctl and dmesg both empty) no longer
     reads as a suggested command
   - actions: an --install-file log whose record says the full install
@@ -349,7 +774,8 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
   - ry-install: a log whose CPU vendor or root file system differs is one
     LOW finding (key install-pairing) in place of its rows' findings
   - ry-install: a log of another version or profile than ry-verify's, or one
-    that ended after ry-verify started, adds a LOW finding (key install-pair)
+    that ended after ry-verify started, adds a LOW finding (key
+    install-pair)
   - report: Section 9 shows the run and its result, the run summary with the
     finding each row makes, and the FAIL, ERR, and WARN records by step
   - report: the cover counts the run's FAIL, WARN, and DEFER rows, or its
@@ -374,27 +800,28 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
     names as tested; a log outside it is reported, not refused
   - rules: a sched_ext BPF scheduler in dmesg is a LOW finding (key
     sched-ext); this host's profile runs without sched_ext
-  - rules: systemd 260's wording of a skipped unit counts as boilerplate too;
-    an exFAT volume left dirty no longer reads as a FAT one
+  - rules: systemd 260's wording of a skipped unit counts as boilerplate
+    too; an exFAT volume left dirty no longer reads as a FAT one
   - privacy: a login that a home directory in the ry-verify or ry-install
     log names reads `<user>` wherever it shows, as cachyos-bugreport.sh
-    masks it
-  - privacy: ry-verify's owner checks and ry-install's usermod hint showed
-    that login
+    masks it; ry-verify's owner checks and ry-install's usermod hint showed
+    the login
   - cli: --json adds ry_install and install- finding keys; --compare matches
     them, or counts them as not compared without this system's install log
-  - cli: --check refuses --out and --no-attach, as it refuses --brief, --json,
-    and --compare; it ignored the file --out named
+  - cli: --check refuses --out and --no-attach, as it refuses --brief,
+    --json, and --compare; it ignored the file --out named
   - text: a cut at a run of spaces leaves no space beside the ellipsis and
     no comma before it, as a cut after one space does
   - layout: the cover's count strip sizes each column to its label, so
     GEN_FAIL keeps one line beside the ry-install counts
   - build: build_report.py is 129 lines shorter (6,997) with ry-install in:
-    docstrings keep a summary line, tables pack, and both logs share a reader
+    docstrings keep a summary line, tables pack, and both logs share a
+    reader
   - docs: the README covers --install, Section 9, and the ry-install
     findings; Quick Start and Verify pass the newest install log
-  - docs: the README ties a byte-identical PDF to one zlib build; two builds
-    of zlib-ng 1.3.1 compress the same PDF to different bytes
+  - docs: the README ties a byte-identical PDF to one zlib build; two
+    zlib-ng builds that report 1.3.1.zlib-ng compress the same PDF to
+    different bytes
   - docs: the README names ReportLab 5.1.3 and svglib 2.5.0 as tested, and
     says where a finding's advice comes from
   - lint: ty 0.0.115 and 1.0.0 as tested
@@ -456,12 +883,12 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
 
   - actions: a ry-verify hint that names its fix keeps its end when cut, as a
     record does, so a long hint no longer loses its command
-  - ry-verify: follows 7.300.0, whose boot-entry hints drop Run: before
+  - ry-verify: follows 7.300.0, whose boot-entry hints drop "Run:" before
     their fix: a sudo command after a dash reads as a suggestion, not a note
   - ry-verify: the README names 7.265.0 to 7.300.0 as tested; it named the
     records of 7.272.0 to 7.274.0 as read from its source
   - consistency: the stop-gate docstring quotes the sudo hint as 7.274.0 and
-    later log it, Verification requires sudo
+    later log it, "Verification requires sudo"
   - build: build_report.py is 2 lines longer (6,986)
   - docs: the README names cachyos-settings 1.4.5 among the layouts read, and
     how Section 3 tells a ry-verify suggestion from a note
@@ -550,7 +977,7 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
 ------
 
   - report: the key facts state unread dmesg lines as they state the
-    journal's; they read 0 dmesg lines, 79 dmesg lines could not be read
+    journal's; they read "0 dmesg lines" when 79 could not be read
   - build: build_report.py is 35 lines longer (7,112) over 7.19.0 and 7.19.1
 
 
@@ -560,7 +987,7 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
   - report: a count of 1,000 or more takes its separator in the units and core
     dumps an action leaves out, a template row, and the preamble's records
   - actions: units that failed in different boots are counted per boot; 3 in
-    the current boot and 1 in the previous read 4 units failed in both boots
+    the current boot and 1 in the previous read "4 units failed in both boots"
   - figures: the uptime strip's caption names the boot phases only when the
     strip draws one; a phase that ends within 0.1 s is not drawn
   - rules: the mitigations rule knows Register File Data Sampling, Transient
@@ -615,8 +1042,9 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
 7.16.0
 ------
 
-  - docs: README takes ry-install's and ry-verify's shape: a warning alert,
-    tables for requirements, exit codes, and the report; shorter paragraphs
+  - docs: the README takes ry-install's and ry-verify's shape: a warning
+    alert, tables for requirements, exit codes, and the report; shorter
+    paragraphs
 
 
 7.15.1
@@ -822,7 +1250,7 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
     older logs rebuild the totals from the phases
   - ry-verify: VERIFY_RESULT counts belong to the phase scope= names
     (7.258.0); the result reads PASS, PASS-WITH-WARNINGS, FAIL, or PREFLIGHT
-  - parsing: section titles match in any case, as CachyOS-Settings after 1.4.1
+  - parsing: section titles match in any case, as cachyos-settings after 1.4.1
     lowercases two; ry-verify's root UUID stands in for a redacted one
   - cli: a ry-verify log of another mode, such as --check, holds no results
     and is refused with exit 1
@@ -878,6 +1306,7 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
   - layout: a word too wide for a table cell breaks after a separator
   - rules: gpu-hang claims the process and ring-reset lines of its event; a
     WATCH rule covers MT79xx firmware timeouts and cites ry-verify's ASPM
+    record
   - cli: --brief builds the cover and Sections 1 to 3; a reference past them
     names the full report
   - cli: --json writes a summary and --compare reads one: the register marks
@@ -1230,7 +1659,7 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
     stderr no longer changes an exit code
   - cli: SOURCE_DATE_EPOCH is set for one build only; a numeric zone on the
     date line dates the PDF; figure warnings go to the verbose log
-  - cli: start-up skips the slow xml.sax import, so Ctrl-C at launch exits
+  - cli: startup skips the slow xml.sax import, so Ctrl-C at launch exits
     without a traceback
 
 
@@ -1285,7 +1714,7 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
   - quotes: C1 controls and the Unicode line separators show as U+FFFD; a
     clipped mitigation note keeps the path it cites
   - cli: --check also runs the parser cross-checks and names any that differ;
-    Ctrl-C during start-up exits 130 without a traceback
+    Ctrl-C during startup exits 130 without a traceback
   - cli: SOURCE_DATE_EPOCH past 9999-12-31 is a usage error; importing the
     script leaves the caller's Ctrl-C handling alone
   - cli: a second build in the same process starts from a clean state
@@ -1307,7 +1736,7 @@ Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24,
     --check, --verbose, and the cross-checks table
   - quotes: ANSI escapes are removed and control characters show as U+FFFD;
     report markup in quoted text is inert, so no log line can break a build
-  - cli: a failed --check is reported as a check failure; start-up no longer
+  - cli: a failed --check is reported as a check failure; startup no longer
     needs a resolvable home directory
 
 
