@@ -1,13 +1,18 @@
 # gtr9-postboot-log-analysis
 
-**Version 7.42.0** · [Changelog](CHANGELOG.md)
+**Version 7.42.0** · [Changelog](CHANGELOG.md) · [Post-boot log analysis guide (PDF)](README.pdf)
 
-GTR9 Pro post-boot log analysis for CachyOS. `build_report.py` turns a `cachyos-bugreport.log` and a [ry-verify](https://github.com/ryanmusante/ry-verify) JSONL log, plus optionally a [ry-install](https://github.com/ryanmusante/ry-install) one, into a PDF report. The report leads with the findings, their evidence, and the commands they call for, then covers system health, the boot, dmesg, the journal, the ry-verify results, and the ry-install run. The script holds analysis rules, never results.
+Build a post-boot report for a GTR9 Pro running CachyOS. `build_report.py` reads `cachyos-bugreport.log`, a [ry-verify](https://github.com/ryanmusante/ry-verify) JSONL log and an optional [ry-install](https://github.com/ryanmusante/ry-install) JSONL log. It contains analysis rules and computes results from the inputs. No results are embedded in the script.
+
+The report opens with findings, evidence and actions, followed by system health, boot timing, dmesg, the journal, verification and, if supplied, installation results.
+
+**Inside the PDF.** The guide explains which logs belong together, how to read incomplete comparisons and how the boot timeline handles clock changes. Sections 8 and 9 cover evidence and privacy limits.
 
 ## Quick Start
 
 > [!WARNING]
-> The PDF carries the inputs as attachments, with identifiers unmasked — pass `--no-attach` for a PDF that goes to someone else. `cachyos-bugreport.sh` must run as root and then offers to upload its log; answer no.
+> The **generated report** embeds the original logs, including unmasked identifiers, unless you pass `--no-attach`. Review the visible text before sharing. The [documentation PDF](README.pdf) is a separate guide.
+> Run `cachyos-bugreport.sh` as root and answer **no** when it offers to upload the log.
 
 ```fish
 sudo pacman -Syu --needed python-reportlab python-matplotlib python-svglib python-pillow ttf-ibm-plex
@@ -19,11 +24,11 @@ sudo cachyos-bugreport.sh
     --install (path sort ~/ry-install/logs/*/install-2*.jsonl)[-1]
 ```
 
-Run the steps in the directory that holds `build_report.py`. The PDF lands in the current directory as `post-boot-log-analysis-<capture date>.pdf`; a later run on a capture from the same day overwrites it. If no PDF lands, the exit code and its message say why; see [Exit Codes](#exit-codes).
+Run these commands from the directory containing `build_report.py`. The builder writes `post-boot-log-analysis-<capture date>.pdf` there. A later report for the same capture date overwrites the first. Use `--out` to keep both. If the builder produces no PDF, check the error message and [exit code](#exit-codes).
 
 - `cachyos-bugreport.sh` writes `cachyos-bugreport.log` to the current directory.
 - `~/src/ry-verify/ry-verify.fish` is where ry-verify's README clones the script, and ry-verify logs to `~/ry-install/logs/<date>/`.
-- `install-2*.jsonl` matches the full installs' logs, which ry-install writes to the same tree, and leaves out the `install-file-*.jsonl` logs of one-file redeploys, which `--install` also takes. Leave `--install` out to build without the report's Section 9.
+- `install-2*.jsonl` matches the full installs' logs, which ry-install writes to the same tree, and leaves out the `install-file-*.jsonl` logs of one-file redeploys, which `--install` also takes. To omit report section 9, remove the `--install` line and the trailing backslash on the preceding line.
 - `uv run build_report.py …` (pacman: `uv`) installs the Python dependencies in place of the pacman packages and needs no executable bit. The fonts still come from `ttf-ibm-plex`.
 
 ## Requirements
@@ -204,7 +209,18 @@ critical temperature · hardware protection
 
 **Lost boot** — a ring buffer whose first line comes more than a second after the kernel start has lost the boot: the boot charts, phases, milestones, pauses, and the lines after the boot are left out, the abnormal-reset and the hardware-error class, whose lines the journal sections leave out save for a hardware error the firmware reports, each count as not checked in dmesg unless it still shows one, and the report's Section 5 says where dmesg starts.
 
-**Kernel start** — each kernel message logged once in both dmesg and the current journal bounds the start to the second the journal stamps, and the estimate is the middle of the window shared by the messages within 5 s of the first that bounds it on both sides, ± half its width. A message printed while no journald ran bounds it from above only. Later messages do not narrow it, as the two clocks part though none steps: dmesg's time comes from the CPU's own clock, which no time server corrects, and which drifts from the journal's by up to 100 ppm (8.6 s a day; the ± includes it), and systemd-timesyncd slews an offset below 0.4 s. Messages after the entry line of the first suspend or hibernation are left out, as are those stamped before the current journal's clock last stepped: where an entry is stamped more than a minute before the one above it (an NTP step of a clock that ran ahead, or the end of daylight saving time), where a message's bounds lie further from those of the messages since the step before than such a slew and drift explain (a step forward, such as the start of daylight saving time, a step back by a minute or less, or one that no two entries show), where an entry is stamped before the kernel start the messages give, or where the previous boot's last entry is stamped up to an hour after that start and every entry above the messages past that hour (the end of daylight saving time while nothing was logged). The current journal's entries above the first one known to follow that step get no time since the kernel start either, and the uptime strip leaves out a finding whose first line can be one of them. Where the time from the estimate to the capture differs by more than a minute and the estimate's ± from inxi's uptime, which is cut to the minute, the clock stepped after the last message, or dmesg has lost a sleep that stopped its own clock, and there is no estimate.
+**Kernel start.** A kernel message logged exactly once in both dmesg and the current journal constrains kernel start to the journal’s one-second interval. A message emitted while journald is inactive gives only an upper bound. The parser intersects the intervals from messages within five seconds of the first two-sided bound. It takes the midpoint as the estimate and half the width as the initial uncertainty.
+
+Later messages cannot safely narrow the interval. The CPU clock used by dmesg receives no time-server corrections. Its drift relative to the journal can reach 100 ppm (8.6 seconds per day), which the uncertainty includes. systemd-timesyncd gradually corrects offsets below 0.4 seconds.
+
+Exclude messages after the first suspend or hibernation entry. Independently, exclude timestamps before the last clock step in the current journal. The parser infers a step under any of these conditions.
+
+- An entry precedes the previous entry by more than a minute, as with an NTP correction or the end of daylight saving time.
+- A message’s bounds differ from earlier bounds since the prior step by more than drift and gradual correction can explain. This includes forward steps, smaller backward steps and changes between sparse entries.
+- An entry predates the inferred kernel start.
+- The previous boot’s final entry falls up to one hour after that start, and every entry above the matched messages falls beyond that hour. This can happen when daylight saving time ends during a logging gap.
+
+Entries before the first confirmed post-step entry have no elapsed time. The uptime strip omits findings whose first line may fall there. If capture time minus estimated kernel start differs from inxi’s minute-resolution uptime by more than a minute plus the uncertainty, the parser discards the estimate. A clock step after the last message or a missing sleep interval may explain the discrepancy.
 
 **Runs** — where a ry-verify or ry-install run lies against the captured boot is decided once, for the timeline, the uptime strip, the boot chart, the pairing checks, and the `DEFER` rows alike. The run is placed before or in the boot, and timed, only where every clock that can have given its stamps agrees. One stamp can place both, as no run outlives its boot, but where the start reads before the boot and the end in it, two clocks gave them, and the run is placed by neither. Two gave them also where the end is stamped before the start: that run gets no time, and its end alone does not place it before the boot. A run also gets no time where it started before the estimate by less than its ±, or where the logs place it on the other side of the kernel start than the estimate does. A ry-verify run left without a time is in the timeline table only. These clocks, less than a day apart, are:
 
@@ -220,7 +236,7 @@ journalctl prints the journal in the time zone of the capture, so a run logged i
 
 Appendix B.2 and `--check` report:
 
-- ry-verify's per-phase counts against its result records, its combined totals against its footer, its records against a footer that counts them all, and a finished run's exit code against its counts
+- Compare each ry-verify phase total with its records, combined totals with the footer and individual records with a complete footer. For a finished run, also compare the exit code with the counts.
 - ry-verify's version against the range [Requirements](#requirements) names as tested
 - every dmesg line as a message, a continuation, or an unread line, and every journal line as an entry, a continuation, a marker, or an unread line
 - the kernel messages paired between dmesg and the journal, which must agree on the kernel start, slew and drift aside, and how many earlier ones a clock step left out
@@ -249,11 +265,58 @@ With a ry-install log, they also report:
 
 **Sources** — a finding's meaning and advice come from its rule in `RULES`, written for this host, or from the ry-verify or ry-install record it quotes; its commands come from that rule's task, the evidence, a rerun, or the hints those tools logged. Nothing is looked up online.
 
-**Actions** — every `HIGH`, `MED`, and `LOW` finding is answered by an action. One that asks for a reboot comes last, as `journalctl` counts `-b` and `-b -1` from the running boot: the look-ups above it are in the captured one. A failed unit is looked up in its own boot (`journalctl -b -1`) by its name as logged, a masked identifier standing for any text: a system unit with `-u`; a user unit, whichever user's manager logged it, by the journal fields `USER_UNIT` and `_SYSTEMD_USER_UNIT`, which take a whole name: `journalctl -F USER_UNIT` finds the one of a unit whose name is masked or too long for one line. Kernel errors are looked up in the kernel journal from warning level up, or from the level of a quieter line among them: notice for a taint, ext4's count of recorded errors, or ntfs3's mark on a damaged volume, and info for btrfs's error counts or the firmware's record of an error in the previous boot. An out-of-memory kill that a unit's result shows is looked up in systemd-oomd's journal (`-u systemd-oomd`), whose notices name what it killed and why.
+#### Investigating failures
 
-**ry-verify rerun** — the rerun calls the script by the absolute path its log's header records, a home directory as `~`, when that path needs no mask, holds no whitespace but single spaces and no character the page shows as U+FFFD, and fits one line, else `~/src/ry-verify/ry-verify.fish`. The rerun follows `sudo -v` when sudo stopped the run or its cache lapsed, or `sudo true` when the stop says `sudo -v` cached nothing. Above a paired log's rerun stand the record that stopped the run, a note to make room for a log that lacks records, up to 6 of ry-verify's own suggestions and notes and a count of the rest, and the checks a lapsed sudo cache skipped; a hint is cited with the record ry-verify logged it under. A `FAIL` or `WARN` record is a suggestion when it names its fix after a dash, a parenthesis, or a semicolon and that fix is a restart, a ry-install rerun, or a `systemctl`, `journalctl`, `coredumpctl`, `findmnt`, `chown`, `chmod`, `mount`, or `iw reg` command; the report's Section 8.2 quotes a fix in other words. A hint that names a command after `Run:` or `Install missing:`, or a `sudo` command after a dash, is a suggestion too; any other hint is a note.
+Every `HIGH`, `MED` and `LOW` finding has an action. Complete journal lookups while still in the captured boot. With `journalctl`, `-b` selects the running boot and `-b -1` selects the previous boot. Rebooting changes both references, so the checklist places an action that calls for a reboot last.
 
-**ry-install rerun** — after `sudo -v`, the rerun calls the script by the absolute path its log's header records, a home directory as `~`, when that path fits as ry-verify's does, else `~/src/ry-install/ry-install.fish`: bare for the install, or with the header's `--install-file` arguments when they fit so too, else a comment naming the header's line. An `--install-file` log whose record says the full install enables a unit or adds its package gets the bare install instead, tested by its run summary: a rerun of the same file finds its bytes unchanged and passes. Above the rerun, or the reboot or ry-verify run in its place, stand up to 6 `FAIL` and `WARN` rows, or without a run summary 6 `FAIL` and `WARN` records, and a count of the rest; deferred steps add a reboot, as does an `--install-file` post-hook record that leaves its change to the next boot or login, since a rerun of the unchanged file skips the post-hook and passes, tested by ry-verify after the reboot, though such a record keeps the rerun when the captured boot started after the run, as that boot applied the change; any other post-hook record gets a ry-verify run in place of the rerun, after acting on it by hand; and a boot-critical failure a note to reboot only once a rerun passes. A rerun of the full install likewise skips a systemd-resolved, NetworkManager, WirePlumber, or PowerDevil restart that the run could not make or did not see finish, the last also because the user's `daemon-reload` failed, did not finish, or never ran, so the `WARN` row gets the reboot too, in place of the rerun when nothing else calls for one; the row of a unit that is not enabled, which no boot starts, gets the ry-verify run, after acting on it by hand; the row of an absent drop-in, which a rerun deploys again, and the restarts that stay owed, one deferred with its unit not enabled and those of a run of the captured boot cut before its run summary, keep the rerun. An `--install-file` run cut after its file landed and before its post-hook ended gets the reboot after its rerun. Where an upgrade removed the running kernel's modules, so that `nft -c` failed, a note to reboot first stands above the rerun, unless the failure was boot-critical, the run did not finish, as it may have ended in its boot rebuild, or the captured boot followed the run. From ry-install 7.311.0 a rerun in the same boot retries a systemd-resolved, NetworkManager, or WirePlumber restart, or an environment.d re-apply, that an earlier run left owed in `~/ry-install/pending-apply`, and from 7.312.0 the live-apply of the NetworkManager-dispatcher, `iw-regdomain`, Bluetooth, nftables, cpupower, sysctl, and udev files as well, so the post-hook records of those files, and a run cut within their post-hook, keep the rerun, save a NetworkManager restart deferred over Wi-Fi, which a retry over the same route defers again, those of a run that struck its file from that list, as one applied or without NetworkManager installed owes nothing, those of a run that could not write the list, and those of a run that the logs do not place in the captured boot, as the next boot drops the list: these get the step that the records of other files get, the ry-verify run for a restart deferred with its unit masked, which no boot starts, as the `INFO` record quoted below it says.
+|Evidence|Journal lookup|
+|---|---|
+|Failed system unit|Use the unit’s logged name with `-u` and select the boot in which it failed. `journalctl -b` selects the current boot and `journalctl -b -1` the previous one. A masked identifier can match any text.|
+|Failed user unit|Search `USER_UNIT` and `_SYSTEMD_USER_UNIT` for the complete name, regardless of whose manager logged it. For a masked name or one too long for a line, `journalctl -F USER_UNIT` lists candidate names.|
+|Kernel error|Search the kernel journal with `journalctl -k` for the affected boot, starting at warning priority and including more severe entries. Extend the search to notice for a taint, recorded ext4 errors or ntfs3 damage markers. Include info for btrfs error counts or firmware records of previous-boot errors.|
+|Unit OOM result|Look up the affected boot with `-u systemd-oomd`. Its notices identify what it killed and why.|
+
+#### Rerunning ry-verify
+
+The checklist runs the script with `--verify`. It uses the absolute path in the log header, shortening a home directory to `~`. The command must fit one line. The path must need no masking, contain no whitespace except single spaces and have no character that displays as `U+FFFD`. Otherwise the command uses `~/src/ry-verify/ry-verify.fish`.
+
+The checklist puts `sudo -v` before verification if sudo stopped the run or its cache expired. If the stopping record says `sudo -v` cached nothing, the checklist uses `sudo true` instead.
+
+For a paired log, comments above the rerun show the stopping record, a reminder to free space if records are missing, checks skipped after cache expiry, and up to six suggestions or notes in log order. The report counts the rest. Each hint cites the record under which ry-verify logged it.
+
+A `FAIL` or `WARN` record qualifies as a suggestion when a dash, parenthesis or semicolon introduces a restart, a ry-install rerun or a command using `systemctl`, `journalctl`, `coredumpctl`, `findmnt`, `chown`, `chmod`, `mount` or `iw reg`. Report section 8.2 quotes fixes expressed in other words. Hints giving a command after `Run:` or `Install missing:`, or a `sudo` command after a dash, also qualify. Other hints are notes.
+
+#### Rerunning ry-install
+
+After `sudo -v`, the checklist uses the same script-path rules, falling back to `~/src/ry-install/ry-install.fish`. Full installs take no arguments. For a single file, the header’s `--install-file` arguments must also satisfy the display rules and fit on one line with the command. Otherwise a comment points to the header line containing the arguments.
+
+Above the action, the checklist shows up to six `FAIL` and `WARN` rows, or up to six records without a run summary, and counts the rest. This evidence also appears when a reboot or verification replaces the rerun. A file whose bytes are unchanged can pass a redeployment without running its post-hook. Use the action and completion test together.
+
+|Condition|Action|
+|---|---|
+|Only a full install can enable a unit or add its package|If a single-file log identifies this dependency, run the full install without arguments. Confirm that the summary has no `FAIL` or `WARN` rows. Redeploying an unchanged file can pass while leaving the dependency unresolved.|
+|Deferred step|Reboot to apply it, capture a new bug report and run ry-verify again. In a report from the later boot the step should no longer appear as `LOW`.|
+|Single-file hook awaiting boot or login|Reboot and test with ry-verify. If the captured boot already followed the run, it applied the change. In that case retain the rerun.|
+|Other single-file post-hook messages|Act on the cited records manually, then run ry-verify in place of a redeployment. Check the same-boot retry rules below before deciding whether a hook still needs manual work.|
+|Boot-critical failure|Reboot only after a successful rerun. For a full install, look for `PASS` or `PASS-WITH-WARNINGS`. For a single-file run, require exit `0`.|
+|Full install missed a restart|A rerun can skip a failed or unconfirmed restart of systemd-resolved, NetworkManager, WirePlumber or PowerDevil. Reboot if the change is still pending, then verify. For PowerDevil this includes a failed, unfinished or skipped user `daemon-reload`. Omit the rerun unless other work requires it.|
+|Unit disabled or drop-in missing|A boot cannot start a disabled unit automatically. Act on the row manually and run ry-verify. A missing drop-in needs a rerun to restore the file.|
+|Restart still owed|Keep the rerun for a restart deferred while its unit was disabled or for restarts left by a run interrupted in the captured boot before its summary.|
+|Interrupted single-file hook|If the file landed but its hook did not finish, rerun and then reboot. The same-boot retry rules below can let a rerun complete the change directly.|
+|`nft -c` failed after an upgrade removed running-kernel modules|The checklist advises rebooting before a rerun. It omits that advice after a boot-critical failure, after an unfinished run that may have stopped during a boot rebuild, or if the captured boot already followed the run.|
+
+#### Pending changes in the same boot
+
+A rerun in the same boot can retry changes recorded in `~/ry-install/pending-apply`. A new boot discards that list. For the files below, the checklist keeps the rerun even when a post-hook logged a problem or the run stopped during the hook, provided the change is still on the list and the logs place the run in the captured boot.
+
+|ry-install version|Changes retried in the same boot|
+|---|---|
+|From 7.311.0|Pending restarts of systemd-resolved, NetworkManager and WirePlumber, plus reapplication of `environment.d` settings.|
+|From 7.312.0|The earlier retries plus live updates for NetworkManager-dispatcher, `iw-regdomain`, Bluetooth, nftables, cpupower, sysctl and udev files.|
+
+Use the ordinary post-hook action if the run could not save the list, if the file was removed because the change succeeded or NetworkManager was absent, or if the logs cannot place the run in the captured boot.
+
+A NetworkManager restart deferred over Wi-Fi will be deferred again over the same route. Follow the ordinary action for that record. If a masked unit blocked a restart, a reboot cannot start it. Read the quoted `INFO` record, act manually and run ry-verify.
 
 **Tasks** — a finding no failure action answers gets its rule's task: for a drive that fails its SMART health test, a unit that failed under a redacted name, the Wi-Fi P2P device, a HID joystick, or a JACK server. An action without commands points at its finding's card.
 
@@ -265,7 +328,14 @@ With a ry-install log, they also report:
 
 ## Privacy and Reliability
 
-**Masking** — identifiers in quotes and in ry-verify and ry-install section names are replaced by placeholders such as `[root UUID]` and `[serial]`: UUIDs, machine IDs in journal paths, USB4 domain IDs, USB serial numbers and the drive serials in `/dev/disk/by-id` names, MAC, IPv4, and IPv6 addresses, home directories, email addresses, and NetworkManager connection names in keyfile paths, as a Wi-Fi network's SSID. A login of three characters or more, at least one of them a letter or an underscore, that a home directory in the ry-verify or ry-install log names reads `<user>` wherever it shows, as `cachyos-bugreport.sh` replaces the user's name in its own log; an email address or another identifier that holds it reads as its placeholder, such as `[email]`. The ry-verify and ry-install logs may name 32 home directories between them; more exits `1`. A fact keeps a four-part version such as a firmware's `1.20.3.4`; a quote masks the same string as an IPv4 address, but keeps it as a version right after a letter, a digit, `_`, `.`, `-`, `:`, a single `/`, or inxi's `v:`, as in `v1.20.3.4` and `linux-firmware-1.20.3.4`, or right before a letter, a digit, `_`, or a fifth number; as a URL's host, after `//`, and as an address after `-`, `:`, or `/` followed by a port, as in `sshd@3-10.0.0.2:22-…`, it is masked, but a host name in a URL is kept. The attachments are not masked — see [Quick Start](#quick-start).
+**Masking.** Quotes and tool section names use placeholders such as `[root UUID]` and `[serial]`. Masked items include UUIDs, machine IDs in journal paths, USB4 domain IDs, USB serials, drive serials in `/dev/disk/by-id`, MAC and IP addresses (IPv4 and IPv6), home directories, email addresses and NetworkManager connection names in keyfile paths, including Wi-Fi SSIDs.
+
+Home paths in the two JSONL logs identify logins. Names at least three characters long containing a letter or underscore become `<user>` wherever they appear. This mirrors the login redaction in the bug report. A larger identifier containing the login keeps its own placeholder, such as `[email]`. The combined limit is 32 home directories. Exceeding it causes exit `1`.
+
+**Versions and addresses.** Facts preserve versions like `1.20.3.4`. Quotes usually mask them as IPv4 addresses. Version context includes a preceding letter, digit, underscore (`_`), period (`.`), hyphen, colon, single slash or inxi’s `v:`, as in `v1.20.3.4` and `linux-firmware-1.20.3.4`. A following letter, digit, underscore or fifth number also indicates a version. Numeric URL hosts after `//` and addresses after `-`, `:` or `/` followed by a port, as in `sshd@3-10.0.0.2:22-…`, remain masked. URL host names remain visible.
+
+> [!WARNING]
+> Attachments contain the original, unmasked logs. See [Quick Start](#quick-start) before sharing a report.
 
 **Control characters** — ANSI escapes are removed. Other control characters (tab and line feed aside), the Unicode line and paragraph separators, format characters (Unicode category Cf, such as zero-width and tag characters), the private-use characters U+E000 to U+E002, and lone surrogates from JSON escapes show as U+FFFD, as do bytes that are not UTF-8, in an input or in its file name, and a tab or line feed in a ry-verify or ry-install version, profile, or mode.
 
@@ -273,7 +343,7 @@ With a ry-install log, they also report:
 
 **Limits** — what the report reads and shows has fixed bounds:
 
-- The rules read the first 4,096 characters of a dmesg line, a journal entry, or an inxi line; the boot milestones, the dmesg, inxi, and scheduler facts, and the check of the kernel command line keep to the same limit. Where a command line runs longer, an active token its read part does not show is no difference.
+- **Rule matching.** Rules use the first 4,096 characters of each dmesg line, journal entry or inxi line. This same limit applies to boot milestones, dmesg, inxi and scheduler facts, and kernel command-line checks. If the command line is longer, the absence of an active token from the portion read does not establish a mismatch.
 - A quote stops at 400 characters, as does a fact the cover or the health table states; a ry-verify or ry-install record or hint quoted in a sentence, a finding's note, or a command comment stops at 160 (the record before a hint in a comment, at 60 to 160), a run-summary row's check and evidence in a command comment at 60 and 90, and a line the pause table quotes at 90; a ry-verify or ry-install version, profile, or mode, and a ry-install run-summary result or verdict, stop at 40, and a section name at 60.
 - A card quotes up to 8 lines. A Lines cell lists up to 40 line ranges per log (20 past line 999,999), a Record cell of the failures and notes tables up to 26 (13 past line 9,999), and both count the rest.
 - The ry-verify and ry-install failures tables list 40 sections and 20 rows per section, the journal process table 20 processes, and the notes and unit-failure tables 40 rows; a last row counts the rest. In the record tables, 3 or more records of one section that share a status and the text after or before their first colon and space are one row. A ry-verify failure's row ends with the first 3 hints ry-verify logged under it, which the notes leave out; a row of 3 or more records, and the records a last row counts, keep all their hints in the notes.
@@ -307,10 +377,13 @@ set -l ij (path sort ~/ry-install/logs/*/install-2*.jsonl)[-1]
 set -l d (mktemp -d)
 ./build_report.py --bugreport cachyos-bugreport.log --verify $vj --install $ij --out $d/a.pdf
 ./build_report.py --bugreport cachyos-bugreport.log --verify $vj --install $ij --out $d/b.pdf
-and cmp $d/a.pdf $d/b.pdf; and echo reproducible
+and cmp $d/a.pdf $d/b.pdf
+and echo reproducible
 pdffonts $d/a.pdf
 pdfdetach -list $d/a.pdf
-ruff check build_report.py; and ruff format --check build_report.py; and ty check build_report.py
+ruff check build_report.py
+and ruff format --check build_report.py
+and ty check build_report.py
 ```
 
 Every `pdffonts` row shows `yes` in its `emb` column, and `pdfdetach` lists the three inputs. `ruff` reads `ruff.toml`; `ty` needs no settings.

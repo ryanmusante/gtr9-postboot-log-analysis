@@ -7,6 +7,21 @@ Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.24, 7.26 to 7.29,
 7.37, or 7.38. A release that was not published by itself has the date and the
 link of the next one.
 
+## Unreleased
+
+### Added
+
+- Link the [post-boot log analysis guide](README.pdf) from the README.
+- Add a diagram showing how input logs contribute to a report and a
+  reference table for interpreting boot times across clock changes.
+
+### Changed
+
+- Clarify the conditions for reporting missing verification records,
+  the scope of the 4,096-character limit and the checks for completed runs.
+- Distinguish the documentation PDF from a generated report and describe
+  the privacy implications of attaching the original logs.
+
 ## [7.42.0] - 2026-12-22
 
 ### Added
