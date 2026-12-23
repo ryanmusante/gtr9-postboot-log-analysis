@@ -29,8 +29,9 @@ ignore = ["D203", "D213", "PLR2004", "PLC0415", "RUF001"]
 #   DTZ001, DTZ007, DTZ901
 #               journal and capture times are naive wall-clock, as the logs
 #               print them
-#   C901        install_action() reaches a complexity of 13 and main() 11,
-#               past mccabe's default limit of 10
+#   C901        attribute() reaches a complexity of 15, boot_clocks() 12,
+#               install_action() 11, and compare_text() 11, past mccabe's
+#               default limit of 10
 
 [lint.pylint]
 # table() takes one keyword per layout option (8 arguments, 3 positional), and

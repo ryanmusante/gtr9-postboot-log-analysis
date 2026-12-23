@@ -5,7 +5,7 @@
 # ///
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Ryan Musante
-"""build_report.py 7.41.0 (2026-12-16): analyze a cachyos-bugreport.log and ry-verify and ry-install logs into a PDF."""
+"""build_report.py 7.42.0 (2026-12-22): analyze a cachyos-bugreport.log and ry-verify and ry-install logs into a PDF."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ if __name__ == "__main__":
 
 import argparse
 import atexit
+import bisect
 import contextlib
 import copy
 import datetime as dt
@@ -64,7 +65,7 @@ if TYPE_CHECKING:
 
 # ── SETUP ─────────────────────────────────────────────────────────────
 # Version, exit codes, fonts, command line, preflight, and the shared build state.
-__version__ = "7.41.0"
+__version__ = "7.42.0"
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_PREFLIGHT, EXIT_INTERRUPT = 0, 1, 2, 3, 130  # 130 = 128 + SIGINT, as shells report
 
 
@@ -89,7 +90,6 @@ MODULES = {"matplotlib": "python-matplotlib", "svglib": "python-svglib", "PIL": 
 MAX_PASSES = 6  # layout passes allowed before the page references must have settled
 SCRATCH_TRIES = 100  # scratch names write_scratch() tries; of 64 random bits each, the first all but always serves
 EPOCH_MAX = 253402300799  # 9999-12-31 23:59:59 UTC, the last second a PDF date can hold
-HEADING_TOP_BAND = 70.0  # pt below the frame top within which a section heading opens its page
 
 
 def out_path(text: str) -> Path:
@@ -161,6 +161,10 @@ def leave(status: int) -> NoReturn:
 
 _ARGS: argparse.Namespace | None = None
 if __name__ == "__main__":
+    # Unbuffered (python -u or PYTHONUNBUFFERED), argparse swallows a failed write's error, and a write a full disk
+    # cuts short raises none: with a buffer in between, the flush below raises for both
+    if isinstance(_raw := getattr(sys.stdout, "buffer", None), io.RawIOBase):
+        sys.stdout = io.TextIOWrapper(io.BufferedWriter(_raw), sys.stdout.encoding, sys.stdout.errors)
     # Parse before importing ReportLab, so --help, --version, and argparse's usage errors work without the dependencies.
     try:
         _ARGS = build_parser().parse_args()
@@ -174,15 +178,18 @@ if __name__ == "__main__":
         leave(_code)
 
 try:
-    # ReportLab runs ~/.reportlab_mods or a reportlab_mods module as it loads; an empty one stands in for both
-    sys.modules.setdefault("reportlab_mods", type(sys)("reportlab_mods"))
+    # ReportLab runs ~/.reportlab_mods or a reportlab_mods module as it loads, and ~/.reportlab_settings or a
+    # reportlab_settings module; an empty module stands in for each pair
+    for _name in ("reportlab_mods", "reportlab_settings"):
+        sys.modules.setdefault(_name, type(sys)(_name))
     from reportlab import rl_config, rl_settings
 
-    # rl_config took RL_* variables and ~/.reportlab_settings or a reportlab_settings module as it loaded, and the
-    # modules below copy settings as they load: ReportLab's shipped values return first, as matplotlib's defaults do;
-    # the page size, search paths, and globs, which rl_config converts, keep theirs and change nothing here
+    # rl_config took RL_* variables as it loaded, and the modules below copy settings as they load: ReportLab's shipped
+    # values return first, as matplotlib's defaults do; the page size and search paths, which rl_config converts, keep
+    # theirs and change nothing here
     vars(rl_config).update(
-        {k: getattr(rl_settings, k) for k in rl_settings.__all__ if not k.endswith(("SearchPath", "Glob", "PageSize"))}
+        {k: getattr(rl_settings, k) for k in rl_settings.__all__ if not k.endswith(("SearchPath", "PageSize"))},
+        unShapedFontGlob=[],  # what rl_config makes of the shipped None
     )
     from reportlab.graphics import shapes as rl_shapes
     from reportlab.lib import colors
@@ -222,6 +229,15 @@ except ImportError as exc:
     if __name__ != "__main__":  # a program that imported the script gets a SystemExit it can catch, not os._exit()
         sys.exit(EXIT_PREFLIGHT)
     leave(EXIT_PREFLIGHT)
+except OSError as exc:  # an unreadable module, or os.getcwd() in rl_config, whose error names no file
+    gone = isinstance(exc, FileNotFoundError) and not exc.filename
+    code, why = (EXIT_FAIL, "the current directory no longer exists") if gone else (EXIT_PREFLIGHT, exc)
+    if sys.stderr is not None:
+        with contextlib.suppress(OSError):
+            print(f"build_report.py: cannot load ReportLab: {why}", file=sys.stderr)
+    if __name__ != "__main__":
+        sys.exit(code)
+    leave(code)
 except (ValueError, LookupError, AttributeError, TypeError) as exc:  # a value rl_config rejects, as RL_invariant=maybe
     if sys.stderr is not None:
         with contextlib.suppress(OSError):
@@ -277,7 +293,7 @@ def preflight(fonts: Path | None, inputs: Sequence[Path]) -> Path:
         # validate=1 checks the checksums: damage in glyph data, which the parse skips and the build reads, fails here.
         # A glyph past maxp's count can pass both and fail as the PDF is saved: a subset of every character finds it.
         try:
-            face = TTFont(stem, str(path), validate=1).face  # parses the file; the build registers the faces
+            face = TTFont(stem, str(path), validate=1).face  # parses the file; run() registers the faces
             face.makeSubset(list(face.charToGlyph or ()))  # each glyph the PDF can embed; a bad one raises IndexError
         except (TTFError, struct.error, ValueError, LookupError, ArithmeticError, AttributeError) as exc:
             msg = f"not a TrueType font: {path} ({'no font name' if isinstance(exc, AttributeError) else exc})"
@@ -309,6 +325,7 @@ class BuildState:
     font_dir: Path = field(default_factory=Path)
     root_uuid: str = ""  # the root UUID from the kernel command line, else ry-verify's ROOT_UUID_OK; mask() names it
     logins: re.Pattern[str] | None = None  # the logins the JSONL logs' home directories name, which mask() hides
+    login: str = ""  # the one they name most, which with_login() puts back where cachyos-bugreport.sh redacted it
     input_tags: str = ""  # the footer's SHA256 prefixes of the inputs
     brief: bool = False  # --brief: the cover, the contents page, and Sections 1 to 3 only
     attach: bool = True  # the inputs ride along as PDF attachments; --no-attach leaves them out
@@ -327,20 +344,35 @@ STATE = BuildState()
 # ── INPUT ─────────────────────────────────────────────────────────────
 # Parsers for the capture formats: cachyos-bugreport.sh output and ry-verify and ry-install JSONL.
 SEPARATOR = re.compile(r"^(?:_{44}|-{44})[ \t]*$")  # the 44-character rules cachyos-bugreport.sh writes, padded or not
+# What cachyos-bugreport.sh puts for the login, the host name, or a Wi-Fi network's name wherever a line holds it as a
+# word, its own lines included.
+HIDDEN = r"<(?:username|hostname|ssid)-redacted>"
+
+
+def own_words(text: str) -> str:
+    """Return a pattern for words cachyos-bugreport.sh writes itself, any of them redacted as a name of one word."""
+    first, *rest = (f"(?:{word}|{HIDDEN})" for word in text.split())
+    return first + "".join(f"(?: {word}|(?<=<ssid-redacted>))" for word in rest)  # a network's name may be several
+
+
 # Matched ignoring case: cachyos-settings 1.4.2 and later lowercase the two "Getting" titles.
 SECTION_TITLES = {
     "Start of CachyOS bug report log file": "header", "Getting Hardware Information": "inxi",
     "Getting Scheduler information": "sched", "dmesg": "dmesg", "journalctl of current boot": "journal-current",
     "journalctl of previous boot": "journal-previous", "Installed packages": "packages",
 }  # fmt: skip
+# A title with redacted words is its whole line, or the header's first sentence.
+REDACTED_TITLES = {re.compile(rf"(?i){own_words(title)}(?:\.|$)"): name for title, name in SECTION_TITLES.items()}
 SECTION_LABELS = {  # the names Appendices B.1 and B.2 give the sections
     "header": "header", "inxi": "inxi", "sched": "scheduler", "dmesg": "dmesg",
     "journal-current": "current-boot journal", "journal-previous": "previous-boot journal", "packages": "package list",
 }  # fmt: skip
 DMESG_LINE = re.compile(r"^\[\s*(?P<t>\d{1,10}\.\d+)\]\s?(?P<msg>.*)$")  # past 10 digits (317 years), no stamp
+# A process name can hold spaces, as Plex Media Server[1037], or be empty; the first colon and space end it. A host name
+# ends in no colon: a line without one, as "Dec 16 14:00:00 kernel: usb 1-4: …", is unread, not process usb 1-4's.
 JOURNAL_LINE = re.compile(
-    r"^(?P<mon>[A-Z][a-z]{2}) (?P<day>[ \d]\d) (?P<time>\d{2}:\d{2}:\d{2}) (?P<host>\S+) "
-    r"(?P<ident>[^\s\[:]+)(?:\[(?P<pid>\d+)\])?: (?P<msg>.*)$"
+    r"^(?P<mon>[A-Z][a-z]{2}) (?P<day>[ \d]\d) (?P<time>\d{2}:\d{2}:\d{2}) (?P<host>\S*[^\s:]) "
+    r"(?P<ident>.*?)(?:\[(?P<pid>\d+)\])?: (?P<msg>.*)$"
 )
 MONTHS = {
     m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)
@@ -366,12 +398,28 @@ class JournalEntry:
     ident: str
     pid: str
     text: str
+    day: str = ""  # the strftime format of its date and a space where its boot's entries fall on several days, else ""
+
+    @property
+    def process(self) -> str:
+        """Return the process name with the redacted login put back, as the rules read it; ident is as logged."""
+        return with_login(self.ident)
+
+    @property
+    def from_kernel(self) -> bool:
+        """Return whether the kernel logged the entry; one a program logs as "kernel" shows that program's PID."""
+        return self.process == "kernel" and not self.pid
+
+    @property
+    def stamp(self) -> str:
+        """Return the entry's time as the report prints it: with its date where its boot's entries fall on several."""
+        return f"{self.when:{self.day}%H:%M:%S}"
 
     @property
     def line(self) -> str:
-        """Return the entry as quoted in the report: time, process, message."""
+        """Return the entry as quoted in the report: stamp, process, message."""
         proc = f"{self.ident}[{self.pid}]" if self.pid else self.ident
-        return f"{self.when:%H:%M:%S} {proc}: {self.text}"
+        return f"{self.stamp} {proc}: {self.text}"
 
 
 @dataclass
@@ -394,6 +442,12 @@ class BugReport:
     journal_unparsed: list[int]  # journal-section lines that are neither entries, continuations, nor markers
     packages: list[int]  # lines of the package list that name a repository/package and a version
     repeats: list[tuple[str, int]]  # a section's later blocks, which the parser does not read: (name, title line)
+    dated: bool  # whether the date line or the ry-verify log states the year, which the journal's stamps lack
+
+    @property
+    def day(self) -> str:
+        """Return the strftime format of the journal's dates: without the year when it is not known (dated)."""
+        return "%Y-%m-%d" if self.dated else "%m-%d"
 
 
 @dataclass
@@ -427,6 +481,8 @@ class JsonlLog:
     header_no: int  # the header record's line
     footer_no: int  # the footer record's line; 0 without a footer
     last_no: int  # the last record's line
+    started: dt.datetime | None  # the header's timestamp, else the first one of a record that can be read
+    start_no: int  # that record's line; 0 without one
     items: list[VerifyItem] = field(default_factory=list)
     events: dict[str, tuple[int, str]] = field(default_factory=dict)  # KEY: first (line, text); MATRIX_RENDERED: last
 
@@ -437,9 +493,9 @@ class JsonlLog:
         return clip(shown, META_CLIP)
 
     @property
-    def started(self) -> dt.datetime | None:
-        """Return the header timestamp."""
-        return parse_iso(self.header.get("ts", ""))
+    def finished(self) -> dt.datetime | None:
+        """Return the footer timestamp."""
+        return parse_iso(self.footer.get("ts", ""))
 
     @property
     def interrupted(self) -> bool:
@@ -478,10 +534,14 @@ def read_log(path: Path, tool: str, modes: Sequence[str], kind: str) -> tuple[li
             msg = f"{path.name}: footer field {key} is not a whole number from 0 to {FOOTER_LIMIT - 1:,} "
             msg += f"({clip(repr(value), 40)})"
             raise InputError(msg)
+    header_no = next(n for n, rec in numbered if rec is header)
+    # a record that date(1) failed for has an empty stamp; the one after the header follows it by milliseconds
+    stamps = ((n, parse_iso(rec.get("ts", ""))) for n, rec in [(header_no, header), *numbered])
+    start_no, started = next((stamp for stamp in stamps if stamp[1]), (0, None))
     frame = {
-        "path": path, "raw": raw, "records": records, "header": header, "footer": foot,
-        "header_no": next(n for n, rec in numbered if rec is header),
+        "path": path, "raw": raw, "records": records, "header": header, "footer": foot, "header_no": header_no,
         "footer_no": next((n for n, rec in reversed(numbered) if rec is foot), 0), "last_no": numbered[-1][0],
+        "started": started, "start_no": start_no,
     }  # fmt: skip
     return numbered, frame
 
@@ -492,11 +552,6 @@ class VerifyLog(JsonlLog):
 
     phase_results: dict[str, dict[str, int]] = field(default_factory=dict)  # phase -> its VERIFY_RESULT counts
     combined: dict[str, int] = field(default_factory=dict)
-
-    @property
-    def finished(self) -> dt.datetime | None:
-        """Return the footer timestamp."""
-        return parse_iso(self.footer.get("ts", ""))
 
     @property
     def footer_counts_all(self) -> bool:
@@ -518,6 +573,13 @@ class VerifyLog(JsonlLog):
         return out
 
     @property
+    def unlogged(self) -> str:
+        """Return the FAIL, GEN_FAIL, and WARN the run counted beyond the log's records, as 2 FAIL and 1 WARN; or ""."""
+        totals, seen = self.totals, Counter(i.counted for i in self.items)
+        more = {k: totals[k.lower()] - seen[k] for k in ("FAIL", "GEN_FAIL", "WARN")}
+        return series([f"{n:,} {k}" for k, n in more.items() if n > 0])
+
+    @property
     def status(self) -> tuple[str, str]:
         """Return the verdict in ry-install's words with the exit text, interrupted, or unknown (no footer or exit)."""
         if not self.footer:
@@ -535,8 +597,11 @@ class VerifyLog(JsonlLog):
 
     @property
     def stopped(self) -> VerifyItem | None:
-        """Return the first ERR record when ry-verify stopped before any check ran, else None."""
-        return stop_record([i for i in self.items if i.phase != "preamble"])
+        """Return the ERR record that stopped ry-verify before any check ran, at startup or in a phase, else None."""
+        ran = [i for i in self.items if i.phase != "preamble"]
+        if ran or self.phase_results or self.status[0] != "PREFLIGHT":
+            return stop_record(ran)
+        return next((i for i in reversed(self.items) if i.status == "ERR"), None)  # a startup gate's, past any WARN
 
     @property
     def phase_stops(self) -> list[VerifyItem]:
@@ -590,7 +655,7 @@ class VerifyLog(JsonlLog):
             before = sum(1 for i in self.items if i.phase == "preamble" and i.counted == status)
             every = sum(1 for i in self.items if i.counted == status)
             if before and self.totals[status.lower()] == every - before:
-                out.append(f"{before}{NBSP}{status}")
+                out.append(f"{before:,}{NBSP}{status}")
         return out
 
 
@@ -608,6 +673,13 @@ def parse_iso(text: object) -> dt.datetime | None:
     return when if when.year in CLOCK_YEARS else None
 
 
+def section_names(title: str) -> list[str]:
+    """Return the sections a block's title can name: more than one where the word that tells them apart is redacted."""
+    known = title.casefold()
+    named = [name for k, name in SECTION_TITLES.items() if known.startswith(k.casefold())]
+    return named or [name for pattern, name in REDACTED_TITLES.items() if pattern.match(title)]
+
+
 def parse_sections(lines: Sequence[str]) -> tuple[dict[str, tuple[int, int]], list[tuple[str, int]]]:
     """Split the bug report at its separator lines and name each block by its first text line; list repeated ones."""
     blocks, start = [], 1
@@ -618,14 +690,17 @@ def parse_sections(lines: Sequence[str]) -> tuple[dict[str, tuple[int, int]], li
     blocks.append((start, len(lines)))
     sections = {}
     repeats = []  # a section's later blocks, as two joined reports hold: (name, title line)
+    read: Counter[str] = Counter()  # the blocks per section so far
     for first, last in blocks:
         if (title_no := next((n for n in range(first, last + 1) if lines[n - 1].strip()), None)) is None:
             continue
-        title = lines[title_no - 1].strip().casefold()
-        name = next((v for k, v in SECTION_TITLES.items() if title.startswith(k.casefold())), None)
-        if name and name not in sections:
+        if not (names := section_names(lines[title_no - 1].strip())):
+            continue
+        name = min(names, key=read.__getitem__)  # of several, the first still missing: the script writes them in order
+        read[name] += 1
+        if name not in sections:
             sections[name] = (title_no + 1, last) if name != "header" else (first, last)
-        elif name:
+        else:
             repeats.append((name, title_no))
     return sections, repeats
 
@@ -680,7 +755,9 @@ def parse_dmesg(lines: Iterable[tuple[int, str]]) -> tuple[list[DmesgEntry], lis
     return entries, unparsed
 
 
-JOURNAL_MARKERS = ("-- ", "No previous boot log available")  # journalctl notices and the capture script's own
+# journalctl's notices and the capture script's own, which is its whole line: the placeholder that can stand for all of
+# it opens every entry where a Wi-Fi network is named as the month
+JOURNAL_NOTICE = re.compile(rf"-- |{own_words('No previous boot log available')}\s*$")
 
 
 def journal_time(m: re.Match[str], reference: dt.datetime) -> dt.datetime | None:
@@ -698,7 +775,8 @@ def journal_time(m: re.Match[str], reference: dt.datetime) -> dt.datetime | None
     return None
 
 
-HALF_YEAR = dt.timedelta(days=182)  # how far from a ry-verify start the newest journal entry is dated, either way
+# the newest journal entry is dated within this of a ry-verify start, either way, any other at most this past the next
+HALF_YEAR = dt.timedelta(days=182)
 
 
 def newest_entry(lines: Sequence[str], sections: dict[str, tuple[int, int]], start: dt.datetime) -> dt.datetime | None:
@@ -709,6 +787,16 @@ def newest_entry(lines: Sequence[str], sections: dict[str, tuple[int, int]], sta
             if m and m.group("mon") in MONTHS and (when := journal_time(m, start + HALF_YEAR)):
                 return when
     return None
+
+
+def date_journal(lines: Sequence[str], entries: Sequence[JournalEntry], reference: dt.datetime) -> None:
+    """Set back the year of each entry, up from the newest, that would come over HALF_YEAR after the one below it."""
+    below = reference
+    for e in reversed(entries):
+        if e.when - below > HALF_YEAR and (m := JOURNAL_LINE.match(lines[e.no - 1])):
+            e.when = journal_time(m, below + HALF_YEAR) or e.when
+        if below - e.when <= HALF_YEAR:  # an older stamp is of a clock that was reset: it dates no entry above it
+            below = e.when
 
 
 def parse_journal(
@@ -727,7 +815,7 @@ def parse_journal(
             last = len(entries) - 1
         elif last >= 0 and line.startswith((" ", "\t")) and line.strip():
             more.setdefault(last, []).append(line.strip())
-        elif line.strip() and not line.startswith(JOURNAL_MARKERS):
+        elif line.strip() and not JOURNAL_NOTICE.match(line):
             unparsed.append(n)
             last = -1  # a continuation below an unread line belongs to it, not to the entry before
     for i, parts in more.items():
@@ -797,18 +885,25 @@ def parse_bugreport(path: Path, fallback: dt.datetime | None = None) -> BugRepor
     dmesg, unstamped = parse_dmesg(section_slice(lines, sections, "dmesg"))
     # Without a capture time, the newest entry bounds the journal in its place: the ry-verify start bounds it from
     # neither side, as that run may come days before the capture, in this boot or an earlier one, or just after it.
-    newest = None if captured or fallback is None else newest_entry(lines, sections, fallback)
-    reference = captured or newest or fallback or dt.datetime(1972, 12, 31)  # a leap year that holds every journal date
+    # Without a stamp of either log, the year is not known (BugReport.dated), as a ry-install run, which can lie years
+    # back, does not tell it: a start that puts a leap day into the year up to that entry stands in for the arithmetic.
+    start = fallback or dt.datetime(1972, 8, 29)
+    reference = captured or newest_entry(lines, sections, start) or start
     journal, unparsed = parse_journal(section_slice(lines, sections, "journal-current"), "current", reference)
     previous, unparsed_prev = parse_journal(section_slice(lines, sections, "journal-previous"), "previous", reference)
+    date_journal(lines, [*previous, *journal], reference)
+    for boot in (journal, previous):
+        if len({e.when.date() for e in boot}) > 1:  # a time alone would not tell its day
+            for e in boot:
+                e.day = "%Y-%m-%d " if captured or fallback else "%m-%d "
     journal += previous
     unparsed += unparsed_prev
     packages = [n for n, line in section_slice(lines, sections, "packages") if PACKAGE_LINE.match(line)]
     inxi, inxi_parts = inxi_logical_lines(section_slice(lines, sections, "inxi"))
-    date = clip(sanitize(head.get("Date", "")), QUOTE_LIMIT)  # the cover prints a line no layout fits
+    date = clip(sanitized_head(head.get("Date", ""), QUOTE_LIMIT), QUOTE_LIMIT)  # the cover prints one no layout fits
     uname, cmdline = head.get("uname", ""), head.get("cmdline", "")
     return BugReport(path, raw, lines, sections, date, captured, uname, cmdline, inxi, inxi_parts, dmesg, unstamped,
-                     journal, unparsed, packages, repeats)  # fmt: skip
+                     journal, unparsed, packages, repeats, bool(captured or fallback))  # fmt: skip
 
 
 # ERR is ry-verify's fatal-check level; it counts as FAIL.
@@ -826,7 +921,7 @@ COUNTS = re.compile(r"\b(ok|fail|warn|gen_fail)=(\d{1,9})\b")
 SCOPE = re.compile(r"\bscope=(static|runtime)\b")  # the phase a VERIFY_RESULT record closes (ry-verify 7.258.0)
 EVENT = re.compile(r"^([A-Z][A-Z0-9_]*): (.*)$", re.DOTALL)  # a structured record, as ROOT_UUID_OK: uuid=…
 RESULT_MODE = "verify"  # the ry-verify mode whose logs hold check results; --check logs none
-TESTED = {"ry-verify": ((7, 265, 0), (7, 311, 0)), "ry-install": ((7, 304, 0), (7, 311, 0))}  # versions, as tested
+TESTED = {"ry-verify": ((7, 265, 0), (7, 312, 0)), "ry-install": ((7, 304, 0), (7, 312, 0))}  # versions, as tested
 META_CLIP = 40  # characters of a version, profile, or mode the report shows, and of a run-summary result or verdict
 RELEASE_LIMIT = 64  # characters a kernel release holds at most (the kernel's utsname field), and the report shows
 SECTION_CLIP = 60  # characters of a section name shown, and of a ry-verify one kept; ry-verify's longest is 21
@@ -836,13 +931,20 @@ FOOTER_LIMIT = 10**9  # footer counts lie from 0 up to this, as the VERIFY_RESUL
 FOOTER_COUNTS_ALL = (7, 257, 0)  # from this ry-verify on, an interrupted run's footer counts every section's rows
 VERIFY_PREFLIGHT = 3  # ry-verify's exit when a gate stops the run: missing sudo, a dependency, or a validator
 SUDO_LAPSE = re.compile(r"\b(?:cache lapsed|sudo lapse)\b")  # a check ry-verify skipped as its sudo cache lapsed
+UNCHECKED = re.compile(  # a check it skipped or could not make, for that or another reason, as its FAIL or WARN says
+    rf"{SUDO_LAPSE.pattern}|\b(?:skipped|skipping|unverified|unverifiable|unreadable|server unreachable|stat failed"
+    r"|generator failed|gave no answer|[Cc]ould not|cannot (?:check|determine|enumerate|verify))\b"
+)
+UNKNOWN = re.compile(r"\b(?:unverified|undetermined|cannot query)\b")  # as OK or INFO says: one skipped does not apply
+# The preamble's WARN without a root UUID: the static boot configuration then checks only that the file names one.
+ROOT_UNMATCHED = "exact root=UUID match in /etc/kernel/cmdline skipped"
 SUDO_UNCACHED = re.compile(r"\bsudo -v left sudo -n unusable\b")  # a gate's reason when sudo -v caches nothing
 # A fix a FAIL or WARN record names in its last clause, after a dash (— sudo chown …), a parenthesis, or a semicolon.
 FIX_VERB = r"(?:systemctl|journalctl|coredumpctl|chown|chmod|iw reg|mount)"  # the command that opens the clause
 # After other words, the commands no sentence uses as a word; findmnt only here, as (findmnt failed) opens a reason.
 FIX_WORD = r"(?:systemctl|journalctl|coredumpctl|findmnt)"
 FIX_COMMAND = re.compile(  # a verb before and, or, or empty names a tool in a reason: (journalctl and dmesg both empty)
-    rf"(?:—|\(|;)\s*+(?:(?:sudo )?{FIX_VERB}\s(?!and\b|or\b|empty\b)|restart \S"
+    rf"(?:—|\(|;)\s*+(?:(?:sudo )?{FIX_VERB}\s(?!and\b|or\b|empty\b)|restart \S|re-run ry-install\b"
     rf"|[^—(;]*?\s(?:sudo {FIX_VERB}|{FIX_WORD})\s)"
 )
 RUN_HINT = re.compile(r"\b(?:Run|Install missing): (?=\S)|— (?=sudo (?!cache\b)\S)")  # a hint's fix: Run: or — sudo …
@@ -914,7 +1016,8 @@ class VerifyCursor:
             self.last_phase, self.section, self.heading = m.group(1).lower(), "BEFORE THE FIRST SECTION", ""
             return True
         if m := re.match(r"^ECHO: ([A-Z][A-Z0-9 /&-]+)$", data):
-            self.section, self.heading = clip(m.group(1), SECTION_CLIP), ""  # names findings, anchors, and table rows
+            # names findings, anchors, and table rows; masked before the cut, which could split an identifier
+            self.section, self.heading = clip(sanitized_head(m.group(1), SECTION_CLIP), SECTION_CLIP), ""
             return True
         if m := re.match(r"^ECHO: ─+ (.+?) ─+$", data):
             self.heading = m.group(1)
@@ -955,9 +1058,11 @@ PHASE_RESULT = re.compile(r"^PHASE_RESULT: check='(?>(.*?)' result=([A-Z/-]+) ev
 MATRIX_VERDICT = re.compile(r"\bverdict=([A-Z-]+)$")  # the run summary's verdict, closing its MATRIX_RENDERED record
 MATRIX_COUNTS = re.compile(r"\b(pass|warn|fail|defer|skip|na)=(\d{1,9})\b")  # its rows per result
 INSTALL_SECTION = re.compile(r"^=== (.+?)( START| END)? ===$")  # START and END bound the run; a bare one, a step's part
+INSTALL_BEGAN = "=== INSTALLATION START ==="  # the marker an install logs past its lock, before its first step
 PROG_STEP = re.compile(r"^PROG_STEP_(?:START: \[\d+/\d+\] (\S+)|END: )")  # a progress step: Preflight, …, Finalize
 ROW_RESULTS = ("PASS", "WARN", "FAIL", "DEFER", "SKIP")  # the run summary's results; any other counts as N/A
 INSTALL_BOOT_CRITICAL = 4  # ry-install's exit when a boot cascade fails (install or --install-file): do not reboot
+INSTALL_LOCKED = 5  # ry-install's exit when another run holds the lock: this one did nothing
 MANUAL_STEP = "Manual step: "  # how ry-install's closing summary opens each INFO record that leaves a step to the user
 
 
@@ -980,13 +1085,36 @@ class InstallLog(JsonlLog):
 
     @property
     def ended(self) -> dt.datetime | None:
-        """Return when the run ended: the footer's timestamp, else its last record's."""
-        return parse_iso(self.footer.get("ts", "")) or parse_iso(self.records[-1].get("ts", ""))
+        """Return when the run ended: the footer's timestamp, else its last record's, which lies in the same boot."""
+        return self.finished or parse_iso(self.records[-1].get("ts", ""))
+
+    @property
+    def rows_cut(self) -> str:
+        """Return what a failed write cost the log of a finished install: its run summary, or the end of it; or ""."""
+        began = any(r.get("data") == INSTALL_BEGAN for r in self.records)
+        # MATRIX_RENDERED closes the run summary of every install that no signal ends
+        if not (began and self.footer) or self.interrupted or "MATRIX_RENDERED" in self.events:
+            return ""
+        return "the end of its run summary" if self.rows else "its run summary"
+
+    @property
+    def logged(self) -> dict[int, str]:
+        """Return each row and result record by its line, as a finding quotes it but not masked; "" for the footer's."""
+        rows = {r.no: f"{r.result}: {r.check} — {r.evidence}" for r in self.rows}
+        return {self.footer_no: "", **rows, **{i.no: f"{i.status}: {i.text}" for i in self.items}}
 
     @property
     def manual_steps(self) -> list[VerifyItem]:
         """Return the INFO records that leave a step to the user, in log order."""
         return [i for i in self.items if i.status == "INFO" and i.text.startswith(MANUAL_STEP)]
+
+    @property
+    def target(self) -> str:
+        """Return the file an --install-file run's header names, masked, with a home directory as ~; "" without one."""
+        argv = self.header.get("argv") if self.header.get("mode") == "install-file" else None
+        args = [a for a in argv[1:] if isinstance(a, str)] if isinstance(argv, list) else []  # past the script's path
+        path = next((f"/{hit[1]}" for a in args if (hit := re.fullmatch(r"(?:-[^/]*=)?/+([^/\n].*)", a))), "")
+        return sanitize(re.sub(r"^/home/[^/]+/", "~/", os.path.normpath(path))) if path else ""
 
     @property
     def tally(self) -> dict[str, int]:
@@ -1001,6 +1129,12 @@ class InstallLog(JsonlLog):
             return Counter({"FAIL": self.footer["fail"], "WARN": self.footer["warn"]})
         seen = Counter(i.counted for i in self.items if "DO NOT REBOOT" not in i.text)  # the banner counts nothing
         return Counter({"FAIL": seen["FAIL"], "WARN": seen["WARN"]})
+
+    @property
+    def results(self) -> dict[str, int]:
+        """Return the run's results: its rows per result, but FAIL and WARN from counts without a whole run summary."""
+        whole = self.rows and "MATRIX_RENDERED" in self.events  # else a signal or a failed write cut it, or it has none
+        return self.tally if whole else {**self.tally, **self.counts}
 
     @property
     def status(self) -> tuple[str, str]:
@@ -1019,7 +1153,7 @@ class InstallLog(JsonlLog):
         elif code or tally["FAIL"]:
             verdict_ = "FAIL"
         else:
-            warned = tally["WARN"] if self.rows else self.counts["WARN"]
+            warned = tally["WARN"] if self.rows and not self.rows_cut else self.counts["WARN"]
             verdict_ = "PASS-WITH-WARNINGS" if warned else "PASS"
         return verdict_, f"exit {code}"
 
@@ -1059,12 +1193,12 @@ SEVERITY_RANK = {"HIGH": 0, "MED": 1, "LOW": 2, "INFO": 3, "WATCH": 4, "SETTING"
 FINDING_LEVELS = ("HIGH", "MED", "LOW", "INFO")
 # A stop sequence logs its last lines within seconds; a longer window would reach into the session before it.
 SHUTDOWN_WINDOW = 15  # seconds before the previous boot's last journal entry that count as shutdown
-# Lines only a stop sequence logs; the window is the shutdown only with one, as a quiet shutdown logs no warning.
-STOP_ONLY = (
-    r"Failed to enqueue SYSTEMD_(?:USER_)?WANTS job", r"Transaction for .* is destructive", r"PipeWire remote error",
-    r"context kaput", r"crashed \(signal (?:1|15)\)", r"Authentication error: .*crashed",
-)  # fmt: skip
-SHUTDOWN_MARK = re.compile("|".join(STOP_ONLY))
+# Only a stop sequence logs this line, and the window is the shutdown only with it, as a quiet shutdown logs no warning:
+# the system manager refuses a device's job for its stop. A user manager, which a logout ends, logs SYSTEMD_USER_WANTS.
+SHUTDOWN_MARK = re.compile(
+    r"SYSTEMD_WANTS job, .* is destructive "
+    r"\((?:systemd-)?(?:shutdown|umount|reboot|poweroff|halt|kexec|soft-reboot)\.\w+ has 'start' "
+)
 # Words that mark a possible failure; not "tainted", as an untainted kernel's splat header reads "Not tainted".
 KEYWORDS = (
     "fail", "failed", "failure", "failures", "error", "warn", "warning", "unable", "cannot", "can't", "could not",
@@ -1094,7 +1228,7 @@ class Rule:
     mitigated_by: str = ""  # a ry-verify OK record matching this lowers the severity to INFO
     covers: str = ""  # "ids": the record names each evidence device by USB vendor and product ID, 0xVVVV/0xPPPP
     context: tuple[str, ...] = ()  # an event's other lines, claimed within CONTEXT_SPAN lines of it from its source
-    lead: tuple[str, ...] = ()  # context only while the event's last line is a match: a timeout's process line
+    lead: tuple[str, ...] = ()  # context only after a match that fits no context itself: a timeout's process line
     cites: str = ""  # ry-verify records about the same setting; the notes cite the last that matches
     task: str = ""  # the checklist's action for a finding that calls for one; RULE_COMMANDS holds its commands
     done: str = ""  # the task's completion test
@@ -1105,78 +1239,147 @@ BLOCK_ERRORS = (
     r"(?:critical (?:medium|target|nexus|space allocation)|recoverable transport|reservation conflict|protection"
     r"|timeout|device offline)"
 )
+# Where one of these names is dev, "critical medium error, dev nvme0n1" reads "critical medium error, <…> nvme0n1".
+DEV = rf"(?:dev|{HIDDEN})"
+NETDEV = r"[^\s/:]+"  # a network device's name, any the kernel allows: enp193s0, wifi-5g, wlan.main
+# The login's placeholder, which with_login() fills in, save where a pattern takes any: the logs can name another login.
+LOGIN_HIDDEN = re.compile(r"(?<!error, )(?<!error on )(?<!\d: /)(?<!p2p-)<username-redacted>(?! is Down)")
 RESET_REASON = r"Previous system reset reason \[0x[0-9a-f]+\]: "  # amd.c prints one line per reason bit (6.16+)
 # The reasons a reboot or power-off the system asked for leaves; keyboard reset is the reboot=k path.
 ROUTINE_RESET = (
     r"software (?:wrote 0x[0-9A-F]+ to reset control register|issued PCI reset)|ACPI power state transition"
     r"|keyboard reset pin"
 )
+FAILED_START = r"system failed to boot before failed boot timer expired"  # a reset between two boots, before the kernel
 SECURE_BOOT = r"Secure boot (disabled|enabled|could not be determined)"  # the rule's pattern; the probe reads group 1
 NAME_REDACTED = (  # how both redacted-unit rules have the reader name the unit
-    "Name it with `journalctl -b -o cat -p warning -g 'Failed with result'` (`-b -1` for the previous boot, "
-    "`--user` for user units)"
+    "Name it with `journalctl -b -p warning -g 'Failed with result'` (`-b -1` for the previous boot; `systemd[1]` logs "
+    "the system's units, any other PID a user's)"
 )
+ERROR_COUNT = "error count since last fsck"  # ext4's notice, minutes into a mount, of errors no fsck has cleared
+# The kernel errors stated below warning level, by the level that shows them: btrfs's counts and the firmware's record
+# of the previous boot's error, which no {1} opens; ext4's count, ntfs3's mark, and a loop F2FS finds in its recovery
+QUIET_ERRORS = (
+    ("info", re.compile(r"BTRFS info|(?<!\})\[Hardware Error\]: event severity")),
+    ("notice", re.compile(rf"{ERROR_COUNT}|due to NTFS errors|Run fsck to")),
+)
+# systemd's warning on a unit that lost processes to the kernel's OOM killer or to systemd-oomd, whose own lines are
+# notices, which the capture leaves out
+OOM_RESULT = "Failed with result 'oom-kill'"
 R = Rule
 RULES = (
-    # The five kernel error classes read dmesg only, so a program that prints "Oops" is not taken for the kernel.
+    # The seven kernel error classes read dmesg only, so a program that prints "Oops" is not taken for the kernel;
+    # attribute() adds systemd's OOM_RESULT entries to the out-of-memory kills.
     R("kernel-splat", "Kernel oops, BUG, or warning splat", "Kernel", "HIGH", ("dmesg",),
       (r"\bOops\b", r"\bBUG: ", r"kernel BUG at ", r"^general protection fault",
        r"^WARNING: (?:CPU: \d+ PID: \d+ |.*, CPU#\d+: )", r"^UBSAN: ",
        r"INFO: task .+ blocked(?: in I/O wait)? for more than",  # 7.1 names the wait
-       r"detected hard LOCKUP", r"detected (?:expedited )?stalls? on CPU", r"\birq \d+: nobody cared"),
+       r"detected hard LOCKUP", r"detected (?:expedited )?stalls? on CPU", r"\birq \d+: nobody cared",
+       r"^CPU#\d+ Utilization every \d+m?s during lockup:"),  # the journal lacks a soft lockup's first line
       "The kernel reached an unexpected state and printed a splat; the lines after the first match name the "
       "module and function involved.",
       "Read the whole splat with `journalctl -k -b` (`-b -1` for the previous boot) and report it upstream with the "
       "module it names."),
+    R("kernel-trace", "Kernel call trace without a splat", "Kernel", "LOW", ("dmesg",),
+      (r"\bpage allocation (?:failure: |stall for )", r"\bunchecked MSR access error: ",
+       r"^Freezing .+ failed after [\d.]+ seconds \([1-9]",  # no task that refuses, no trace; "aborted" is a wakeup's
+       r"\bINFO: rcu_tasks\w* detected stalls on tasks", r"^io-wq: .+ stuck waiting for workers to exit"),
+      "The kernel printed a call trace for an event other than a splat, an OOM kill, or a hung task: a failed memory "
+      "allocation or register access, a task that holds up a suspend, RCU, or an io_uring exit, or an event whose "
+      "first line no rule knows. The journal sections hold no emergency message, so a trace there can be a lockup's "
+      "without its first line.",
+      "Read the lines above each trace with `journalctl -k -b` (`-b -1` for the previous boot)."),
     R("kernel-taint", "Kernel taint flag set", "Kernel", "MED", ("dmesg",),
-      (r"\bTainted: (?:[A-Z]|\[)", r"taints kernel\.", r"tainting kernel", r": kernel tainted\.", r"inheriting taint",
-       r"due to kernel taint"),
-      "A taint flag marks the kernel as modified or degraded (an out-of-tree or unsigned module, an earlier oops); "
-      "upstream wants reproductions on an untainted kernel.",
-      "Read `/proc/sys/kernel/tainted` and identify the module that set the flag."),
+      (r"\bTainted: (?:[A-Z]|\[)", r"taints kernel\.", r"[Tt]ainting kernel", r": kernel tainted\.",
+       r"inheriting taint", r"kernel taint\b", r"Write to unrecognized MSR 0x",  # 6.18 names no taint beside the MSR
+       # nor does any kernel beside these
+       (r"\bamdgpu\b.*(?:Overdrive is enabled|lockup timeout disabled)|: module is from the staging directory"
+        r"|Unexpected write to kernel-exclusive config offset|disable the blobs SHA check")),
+      "A taint flag marks the kernel as modified or degraded (an out-of-tree, staging, or unsigned module, an unsafe "
+      "option, a raw write to a CPU or PCI register, an earlier oops); upstream wants reproductions on an untainted "
+      "kernel.",
+      "Read `/proc/sys/kernel/tainted` and identify the module, option, or program that set the flag."),
     R("gpu-hang", "GPU hang or reset", "GPU / amdgpu", "HIGH", ("dmesg",),
-      (r"amdgpu.*(?:GPU reset|ring \S+ timeout|job timed out|GPU [Rr]ecovery)",),
-      "amdgpu found a GPU job stuck and tried to recover, by ending the job (soft recovery) or resetting a ring or the "
-      "GPU; applications using it may have lost work or contexts, and a failed recovery can leave the GPU unusable.",
+      ((r"amdgpu.*(?:GPU reset|ring \S+ timeout|job timed out|GPU [Rr]ecovery|Ring \S+ reset fail(?:ed|ure)"
+        r"|queue id \S+ at pasid \d+ is reset|Queues reset on process |device wedged)"),),
+      "amdgpu found a GPU job stuck and tried to recover, by ending the job (soft recovery) or resetting a ring, a "
+      "queue, or the GPU; applications using it may have lost work or contexts, and a failed recovery can leave the "
+      "GPU unusable.",
       "Note the process the evidence names, if any, and check the amdgpu lines around the timeout or reset.",
       lead=(r"\bProcess .+? pid \d+ thread ",),  # a later page fault prints the same line
       context=(r"\bStarting \S+ ring reset\b", r"\bRing reset disabled by debug mask",
-               r"\bRing \S+ reset (?:succeeded|failed|failure)\b", r"\bdevice wedged\b")),
+               r"\bRing \S+ reset (?:succeeded|failed|failure)\b", r"\bQueues reset on process ",
+               r"\bdevice wedged\b")),
     R("storage-errors", "Storage or file-system errors", "Storage", "HIGH", ("dmesg",),
-      (r"I/O error", rf"\b{BLOCK_ERRORS} error, dev ", r"EXT4-fs error",
+      (r"I/O error", rf"\b{BLOCK_ERRORS} error, {DEV} ", r"EXT4-fs error",
+       rf"EXT4-fs \([^)]+\): (?:warning: mounting fs with errors|{ERROR_COUNT})",  # from an earlier mount
+       r"EXT4-fs warning \([^)]+\): \S+ Filesystem error recorded from previous mount",
+       (r"EXT4-fs (?:warning )?\([^)]+\): .*(?:[Cc]orrupt|[Ii]nvalid (?:superblock )?checksum"
+        r"|Checksum for group \d+ failed|[Dd]ata (?:will be lost|loss)|run e2fsck to fix)"),
+       r"^JBD2: (?:.*checksum (?:error|recovering|found)|corrupted|.* is corrupt)",  # ext4's journal
+       r"BTRFS warning \([^)]+\): (?:csum|checksum verify) failed", r"XFS \([^)]+\): .*Shutting down filesystem",
+       r"BTRFS info \([^)]+\): bdev \S+ errs: ",  # the error counts it keeps, at each mount until they are reset
+       (r"F2FS-fs \([^)]+\): .*(?:[Rr]un fsck to|need to run fsck|checksum invalid, nid = \d+, ino_of_node"
+        r"|[Cc]orrupt(?!ed extension)|[Ii]nconsistent|Remounting filesystem read-only"
+        r"|Stopped filesystem due to reason: [1-9])"),  # 0: as a program asked it to
+       r"ntfs3\([^)]+\): (?:Mark volume as dirty due to NTFS errors|(?!ino=).*corrupted)",  # ino= opens a file's name
+       (r"\bntfs: \(device [^)]+\): (?:Filesystem has been set read-only|\w+\(\): (?!Windows is hibernated)"
+        r".*(?:[Cc]orrupt|[Ii]nconsistent|(?:[Rr]un|or) chkdsk(?! and mount)))"),  # save what Windows left behind
+       (r"\b(?:ex)?FAT-fs \([^)]+\): (?:error, |Filesystem has been set read-only|Medium has reported failures"
+        r"|Invalid boot checksum|.*[Cc]orrupted)"),
        r"BTRFS:? (?:error|critical)",  # also "BTRFS: error (device …) in …", as btrfs forces the file system read-only
-       r"XFS .*[Cc]orruption",
-       r"nvme\d+: (?:controller is down|resetting controller)", r"nvme\d+: I/O (?:tag )?\d+ .*\bQID \d+ timeout, "),
+       r"XFS .*(?:[Cc]orrupt|CRC (?:error|mismatch)|Internal error|run xfs_repair)",
+       r"nvme\d+: (?:controller is down|resetting controller due to )",  # "resetting controller" alone is nvme reset's
+       r"nvme\d+: (?:Device not ready; aborting|Disabling device after reset failure)",
+       r"nvme\d+: I/O (?:tag )?\d+ .*\bQID \d+ timeout, "),
       "The kernel reported failed I/O or file-system damage; data on the affected device may be at risk.",
       "Check the drive with `sudo nvme smart-log` on the device the evidence names (nvme-cli, which ry-install adds), "
-      "or with `sudo smartctl -a` after `sudo pacman -Syu smartmontools`, and run a file-system check from a live "
-      "system."),
+      "or with `sudo smartctl -a` (smartmontools, which CachyOS's installer selects by default), and run a file-system "
+      "check from a live system, which also clears an error ext4 keeps from an earlier mount; btrfs keeps its error "
+      "counts until `sudo btrfs device stats -z` on the mount point resets them."),
+    R("machine-check", "Uncorrected hardware error", "CPU / memory", "HIGH", ("dmesg",),
+      ((r"\[Hardware Error\]: (?:System Fatal error|Uncorrected, |event severity: (?:fatal|recoverable)"
+        r"|CPU \d+: Machine Check(?: Exception)?: [0-9a-f]+ Bank \d+: [abef])"),),  # bit 61 of a bank's status: UC
+      "The CPU or the firmware reported an error in a core, a cache, the memory, or a link between them that the "
+      "hardware could not correct. One logged as the boot starts was left over from the previous boot, which it can "
+      "have ended.",
+      "Undo any overclock or undervolt, update the firmware, and test the memory with memtest86+; errors that return "
+      "after that point to failing hardware.",
+      context=(r"\[Hardware Error\]: ",)),
     R("oom-kill", "Out-of-memory kill", "Memory", "MED", ("dmesg",),
       (r"(?i)out of memory: Killed process", r"oom-kill:"),
-      "System memory, or a memory cgroup's limit (MemoryMax=), ran out and the kernel killed a process to recover.",
-      "Find the killed process in the evidence and the memory consumer that caused it."),
+      "System memory, or a memory cgroup's limit (MemoryMax=), ran out and the kernel killed a process to recover, or "
+      "memory ran short and systemd-oomd killed the processes of a unit.",
+      "Find the killed process or unit in the evidence and the memory consumer that caused it."),
     R("reset-abnormal", "Previous boot ended in an abnormal reset", "Boot / platform", "MED", ("dmesg",),
-      (rf"{RESET_REASON}(?!{ROUTINE_RESET})",),
+      (rf"{RESET_REASON}(?!{ROUTINE_RESET}|{FAILED_START})",),
       "The previous boot ended in neither a software reboot nor an ACPI power-off: a thermal trip, a held power "
       "button, a reset pin, a watchdog, or a hardware error ended it.",
       "Read the end of the previous boot with `journalctl -b -1 -e`; check cooling after a thermal trip and look for "
       "hardware errors after a watchdog or sync-flood reset."),
-    R("core-dump", "A process crashed and dumped core", "Processes", "MED", ("journal",),
+    R("core-dump", "A process crashed", "Processes", "MED", ("journal",),
       (r"Process \d+ \(.+\) of user \d+ (?:dumped core|terminated abnormally)",),
       "systemd-coredump recorded each crash; each evidence line names the program and its PID.",
       "Inspect each crash with `coredumpctl list` and `coredumpctl info <PID>`."),
+    R("drive-health", "A drive fails its SMART health test", "Storage", "HIGH", ("inxi",), (r"\bhealth: FAILED",),
+      "The drive expects to fail or, on NVMe, raises a critical warning: few spare blocks left, lost reliability, "
+      "read-only media, or a temperature outside its limits.",
+      "Back up its data first; `sudo smartctl -a` on the drive names the reason.",
+      task="Back up the failing drive and read why it fails",
+      done="smartctl reads the drive's health as PASSED, or the drive is replaced"),
     R("shutdown-noise", "Shutdown-only noise", "Session / shutdown", "INFO", ("journal",),
-      (*STOP_ONLY, r"dispatcher: .*failed", r"Failed with result '", r"No object for name",
-       r"Could not activate remote peer"),
+      (r"Failed to enqueue SYSTEMD_(?:USER_)?WANTS job", r"Transaction for .* is destructive", r"PipeWire remote error",
+       r"context kaput", r"crashed \(signal (?:1|15)\)", r"Authentication error: .*crashed", r"dispatcher: .*failed",
+       r"Failed with result '", r"No object for name", r"Could not activate remote peer"),
       "Logged as services stopped for a reboot or power-off: SIGHUP and SIGTERM exits read as crashes, udev jobs "
       "meet the shutdown transaction, D-Bus refuses activations, and PipeWire clients lose their server.",
       window="shutdown"),
     R("redacted-dbus-unit", "A D-Bus-activated unit failed under a redacted name", "Services", "INFO", ("journal",),
-      (r"dbus-:<email-address-redacted>: Failed with result", r"Failed to start dbus-:<email-address-redacted>"),
+      (r"^dbus-:\S*<email-address-redacted>: Failed with result", r"Failed to start dbus-:\S*<email-address-redacted>"),
       "cachyos-bugreport.sh redacts the name, which reads as an email address; on-demand services fail this way "
       "when they exit on start, as KWallet's do with it off.", f"{NAME_REDACTED}.", idents=r"systemd"),
     R("redacted-unit", "A unit failed under a redacted name", "Services", "LOW", ("journal",),
-      (r"<email-address-redacted>: Failed with result", r"Failed to start <email-address-redacted>"),
+      (r"<email-address-redacted>: Failed with result", r"Failed to start \S*<email-address-redacted>(?: - |\.$)"),
       "A unit failed under a name cachyos-bugreport.sh redacted: template units such as getty@tty1.service read "
       "as email addresses.",
       f"{NAME_REDACTED}, then inspect it with `systemctl status` (`systemctl --user status` for a user unit).",
@@ -1191,7 +1394,7 @@ RULES = (
       (r"Activation request for '[^']+' failed", r"Service file '[^']+' is not named after the D-Bus name",
        r"Failed to register with host portal", r"[Cc]harge thresholds? .*not supported|chargethreshold",
        r"Failed enumerating MM objects", r"no kernel backlight interface", r"\.qml:\d+", r"[Dd]eprecated",
-       r"gtk\.portal|Lockdown", r"UPower", r"@DEFAULT_SOURCE@", r"[Ss]creencast", r"[Ss]creen configuration"),
+       r"gtk\.portal|Lockdown", r"UPower", r"[Ss]creencast", r"[Ss]creen configuration"),
       "Plasma, its portals, and D-Bus log these on working desktops: portal registration, legacy service names, "
       "absent services, hardware probes, screen notices, and QML warnings.",
       idents=r"plasmashell|kwin_wayland|ksmserver|kded6|org_kde_powerdevil|dbus-broker-launch|xdg-desktop-portal"
@@ -1213,9 +1416,14 @@ RULES = (
       "that do not exist."),
     R("bt-audio", "Bluetooth audio device connects and disconnects", "Bluetooth / BlueZ, pulseaudio-qt", "INFO",
       ("journal",), (r"load_remote_sep\(\) Unable to load LastUsed", r"ext_io_disconnected\(\) Unable to get io data",
-       r"No object for name"),
-      "bluetoothd skips a cached audio endpoint the device no longer offers, or a profile connection closes before "
-      "it is read; each node change makes pulseaudio-qt look up nodes that are gone."),
+       r'No object for name "bluez_'),
+      "bluetoothd skips a cached audio endpoint the sound server has not registered or the device no longer offers, "
+      "or a profile connection closes before it is read; each node change makes pulseaudio-qt look up nodes that are "
+      "gone."),
+    R("audio-default", "Default audio device not found", "Audio / pulseaudio-qt", "INFO", ("journal",),
+      (r"No object for name",),
+      "pulseaudio-qt looks up the default sink and source on each device change and logs the name of one that is gone, "
+      "as a sleeping monitor's or an unplugged USB device's, or not there yet, as while the sound server starts."),
     R("bolt-nhi", "bolt does not recognize the USB4 host interfaces", "USB4 / bolt", "INFO", ("journal",),
       (r"unknown NHI PCI id",),
       "bolt lacks these USB4 host IDs and treats the host UUID as unstable, the safe default; it matters only for "
@@ -1229,13 +1437,13 @@ RULES = (
       "The kernel warns once per boot when a program queries Wi-Fi through the legacy wireless-extensions ioctls, "
       "which Wi-Fi 7 multi-link devices refuse; connectivity is unaffected."),
     R("nm-p2p", "NetworkManager warns on the Wi-Fi P2P device", "Network / NetworkManager", "LOW", ("journal",),
-      (r"p2p-dev-\w.*(?:forwarding|No such file or directory)",),  # .* takes the rest of the name
+      (rf"p2p-{DEV}-\w.*(?:forwarding|No such file or directory)",),  # .* takes the rest of the name
       "NetworkManager configures a P2P device that has no kernel network device and logs the failure.",
       "Unmanage `type:wifi-p2p` devices in a NetworkManager conf.d drop-in.", mitigated_by=r"(?i)p2p",
       task="Unmanage the Wi-Fi P2P device", done="NetworkManager reads the device unmanaged and logs no warning"),
     R("zswap-pool", "zswap pool initialized", "Memory / zswap", "INFO", ("dmesg",), (r"zswap: loaded using pool",),
-      "A write to zswap's `enabled` parameter (CachyOS's zram udev rule) set up the pool; zswap stays as the "
-      "command line configures it."),
+      "zswap sets up its pool at boot when it starts enabled, as in CachyOS's kernel unless the command line has "
+      "`zswap.enabled=0`, else at the first write to its `enabled` parameter, as CachyOS's zram udev rule makes."),
     R("wq-name", "Workqueue name truncated", "Kernel", "INFO", ("dmesg",), (r"workqueue: name exceeds WQ_NAME_LEN",),
       "A driver names a workqueue longer than the kernel's limit, and the kernel truncates it once."),
     R("bt-esco", "Bluetooth controller lacks enhanced synchronous-connection setup", "Bluetooth / btusb", "INFO",
@@ -1251,11 +1459,16 @@ RULES = (
     R("tdx", "TDX message on a CPU without TDX", "Kernel / TDX", "INFO", ("dmesg",),
       (r"TDX not supported by the host platform",),
       "The kernel's Intel TDX host code logs this whenever the CPU lacks TDX host support."),
-    R("platform-gaps", "Platform visibility gaps (AER, fan speed, USB LPM)", "Platform / firmware", "INFO",
-      ("dmesg", "inxi"), (r"_OSC: platform does not support \[[^\]]*AER", r"We don't know the algorithms for LPM",
-       r"No LPM exit latency info found", r"Fan Speeds \(rpm\): N/A"),
-      "Firmware keeps PCIe error reporting (AER), so link errors go unreported; no fan tachometer is exposed; USB "
-      "LPM is off where exit latencies are unknown.", "None; a clean dmesg is not proof of a clean PCIe link."),
+    R("aer-firmware", "Firmware keeps PCIe error reporting (AER)", "Platform / firmware", "INFO", ("dmesg",),
+      (r"_OSC: platform does not support \[[^\]]*AER",),
+      "The firmware does not hand AER to the kernel, so PCIe link errors go unreported.",
+      "None; a clean dmesg is not proof of a clean PCIe link."),
+    R("fan-speed", "No fan speed from the board", "Platform / firmware", "INFO", ("inxi",),
+      (r"Fan Speeds \(rpm\): N/A",),
+      "No driver exposes the board's fan tachometers, so inxi states N/A; a GPU's own fan speed can follow it."),
+    R("usb-lpm", "USB link power management (LPM) off", "USB", "INFO", ("dmesg",),
+      (r"We don't know the algorithms for LPM", r"No LPM exit latency info found"),
+      "The kernel leaves LPM off for a USB host or device that states no exit latencies."),
     R("egistec", "Fingerprint reader without a driver", "Input / fingerprint", "INFO", ("dmesg",),
       (r"idVendor=1c7a, idProduct=0577",),
       "libfprint lists the EgisTec EH577 (1c7a:0577) as unsupported, so the sensor enumerates but no driver binds.",
@@ -1271,10 +1484,10 @@ RULES = (
       "The device states a volume range under 1 dB, so the kernel takes its scale for linear or custom and warns on "
       "every probe, whatever the mixer; WirePlumber's soft mixer (api.alsa.soft-mixer) takes over a slider that "
       "barely acts."),
-    R("jack-server", "jack2 is installed beside PipeWire", "Audio / JACK", "LOW", ("inxi",), (r"Server-\d+: JACK",),
-      "jack2 provides libjack, so JACK clients bypass PipeWire.",
-      "Replace jack2 with pipewire-jack.", mitigated_by=r"pipewire-jack",
-      task="Replace jack2 with pipewire-jack", done="inxi lists no JACK server"),
+    R("jack-server", "A JACK server is installed beside PipeWire", "Audio / JACK", "LOW", ("inxi",),
+      (r"Server-\d+: JACK",), "Its package, jack2 or jack, provides libjack, so JACK clients bypass PipeWire.",
+      "Replace the JACK server with pipewire-jack.", mitigated_by=r"pipewire-jack",
+      task="Replace the JACK server with pipewire-jack", done="inxi lists no JACK server"),
     R("sched-ext", "A sched_ext BPF scheduler ran", "CPU / scheduler", "LOW", ("dmesg",),
       (r'sched_ext: BPF scheduler "[^"]*" (?:enabled|disabled)\b',),
       "A BPF scheduler took over from the kernel's own scheduler for some or all tasks; this host's profile runs "
@@ -1284,15 +1497,17 @@ RULES = (
       (r"Limiting TX power to \d+",), "The access point advertises a transmit-power limit and the driver applies it.",
       "Watch for a lower cap after router or firmware changes."),
     R("wifi-drop", "Wi-Fi link ended", "Network / Wi-Fi", "WATCH", ("dmesg",),
-      (r"\bwl\w+: (?:deauthenticat|disassociat)(?:ed|ing) from ", r"\bwl\w+: Connection to AP \S+ lost"),
+      (rf"^{NETDEV}: (?:deauthenticat|disassociat)(?:ed|ing) from ", rf"^{NETDEV}: Connection to AP \S+ lost"),
       "The link to the access point ended: one side deauthenticated or disassociated, or the access point stopped "
       "answering; the reason code names the cause, and an access point that restarts ends every link.",
       "Watch for links that end at other times than the access point's restarts."),
-    R("wifi-regdom", "Wi-Fi link downgraded by the regulatory domain", "Network / Wi-Fi", "WATCH", ("dmesg",),
+    R("wifi-regdom", "Wi-Fi link downgraded to a lower mode", "Network / Wi-Fi", "WATCH", ("dmesg",),
       (r"regulatory prevented using AP config, downgraded",),
-      "The regulatory rules in force as the link came up did not allow the channel configuration the access point "
-      "advertises, so the link came up in a lower mode; at boot it can come up before the country code applies.",
-      "Watch for a link that stays downgraded once the country code is set; ry-verify checks the regulatory domain.",
+      "The regulatory rules in force or the card's own limits did not allow the channel configuration the access point "
+      "advertises, so the link came up in a lower mode: at boot, before the country code applies, or at every "
+      "connection of a 160 MHz card to a 320 MHz access point.",
+      "If the card supports the access point's channel width, watch for a link that stays downgraded once the country "
+      "code is set; ry-verify checks the regulatory domain.",
       cites=r"^Regulatory domain: "),
     R("wifi-mcu-timeout", "Wi-Fi firmware message timeouts", "Network / Wi-Fi", "WATCH", ("dmesg",),
       (r"\bmt79\d\d\w* \S+: Message [0-9a-f]+ \(seq \d+\) timeout",),
@@ -1300,7 +1515,7 @@ RULES = (
       "firmware reset.", "If Wi-Fi drops, check that the driver's ASPM is off; ry-verify checks the setting.",
       cites=r"^mt79\d\d\w*\.disable_aspm\b"),
     R("link-down", "Wired network link down", "Network / Ethernet", "WATCH", ("dmesg",),
-      (r"\b(?:eth|en)\w*: (?:NIC )?Link is Down",),
+      (rf"(?<!\S){NETDEV}: (?:NIC )?(?:Link|{HIDDEN}) is Down",),
       "A port that later logs `Link is Up` was negotiating; one that never does has no cable or link partner.",
       "Watch for a cabled port that stays down."),
     R("fat-dirty", "FAT volume not cleanly unmounted", "Storage / FAT", "WATCH", ("dmesg",),
@@ -1308,6 +1523,17 @@ RULES = (
       "The volume's dirty flag was set at mount: the session before did not unmount it, or the flag was never "
       "cleared; the EFI system partition is the usual one.",
       "Watch for it on every boot; `fsck.fat -a` on the unmounted volume clears a stale flag."),
+    R("start-failed", "A start attempt failed before this boot", "Boot / platform", "WATCH", ("dmesg",),
+      (rf"{RESET_REASON}{FAILED_START}",),
+      "After the previous boot, a start did not finish before the platform's failed-boot timer expired, so the "
+      "platform reset the machine and started it again; the line does not tell how the previous boot ended.",
+      "Watch for it on later boots; starts that fail often point to the firmware or the hardware."),
+    R("machine-check-corrected", "Corrected or deferred hardware error", "CPU / memory", "WATCH", ("dmesg",),
+      ((r"\[Hardware Error\]: (?:(?:Corrected|Deferred) error, no action required|event severity: corrected"
+        r"|CPU \d+: Machine Check(?: Exception)?: [0-9a-f]+ Bank \d+: [89cd])"),),
+      "The hardware corrected an error, or marked damaged data that nothing has used; the kernel asks for no action.",
+      "Watch for more: errors that repeat point to unstable memory, an undervolt, or failing hardware.",
+      context=(r"\[Hardware Error\]: ",)),
     R("ipv6-off", "IPv6 administratively disabled", "Network / IPv6", "SETTING", ("dmesg",),
       (r"IPv6: Loaded, but administratively disabled",), "ipv6.disable=1 on the kernel command line."),
     R("cstate-cap", "CPU idle states limited", "CPU / idle", "SETTING", ("dmesg",),
@@ -1352,9 +1578,10 @@ RULES = (
       "How the previous boot ended, as the platform recorded it: a reset the system asked for."),
     R("secure-boot", "Secure Boot state", "Boot / Secure Boot", "NOTE", ("dmesg",),
       (SECURE_BOOT,), "The firmware's Secure Boot state."),
-    R("call-trace", "Kernel call traces", "Kernel", "NOTE", ("dmesg",), (r"Call Trace:",),
-      "Stack traces the kernel prints below a splat, an OOM report, or a hung-task report; the line that heads "
-      "each one names the event."),
+    R("call-trace", "Kernel call traces", "Kernel", "NOTE", ("dmesg",),
+      (r"Call Trace:", r"\binvoked oom-killer: ", r"^sysrq: Show ", r"^NMI backtrace for cpu \d", r"^task:.+ state:\w"),
+      "Stack traces the kernel prints below a splat, an OOM report, or a hung-task report, or on a SysRq request; the "
+      "line that heads each one names the event."),
     R("unit-failed", "A systemd unit failed", "Services", "LOW", ("journal",),
       (r"Failed with result '", r"Failed to start "), "",
       "Check `systemctl --failed` and read each unit's journal in the boot it failed in; {s:sec-3} lists the commands.",
@@ -1367,9 +1594,18 @@ LEAD = {r.key: [re.compile(p) for p in r.lead] for r in RULES}
 IDENT_RES = {r.key: re.compile(r.idents) for r in RULES if r.idents}
 
 
-ERROR_RULES = ("kernel-splat", "kernel-taint", "gpu-hang", "storage-errors", "oom-kill", "reset-abnormal", "core-dump")
-KERNEL_ERRORS = ERROR_RULES[:5]  # the error classes journalctl -k shows; resets and core dumps have their own actions
-BOOT_ONLY = ("reset-abnormal",)  # error classes only the boot's dmesg shows: the kernel states them once, at info level
+ERROR_RULES = (
+    "kernel-splat", "kernel-trace", "kernel-taint", "gpu-hang", "storage-errors", "machine-check", "oom-kill",
+    "reset-abnormal", "core-dump",
+)  # fmt: skip
+# The error classes journalctl -k shows, systemd-oomd's kills aside; resets and core dumps have their own actions
+KERNEL_ERRORS = ERROR_RULES[:7]
+TRACE_HEADS = ("kernel-splat", "kernel-trace", "call-trace")  # the rules whose lines, traces aside, head a call trace
+LONE_TRACE = next(r for r in RULES if r.key == "kernel-trace")  # takes a trace that none of them heads
+OOM_RULE = next(r for r in RULES if r.key == "oom-kill")  # takes systemd's OOM_RESULT entries too
+# Error classes the boot's dmesg shows, but not the capture's journal, as the kernel states them at info or emergency
+# level; a hardware error the firmware reports is at error level, and in both
+BOOT_ONLY = ("reset-abnormal", "machine-check")
 # Identifiers that make a quote traceable to one machine or person, with the placeholder mask() puts in their place.
 HEX_BEFORE, HEX_AFTER = r"(?<![0-9A-Fa-f])", r"(?![0-9A-Fa-f])"  # not \b, which an underscore (dev_AC_80_) hides
 UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -1378,8 +1614,12 @@ UNIT_DASH = r"\\x2d"  # systemd escapes "-" in unit names, as in dev-disk-by\x2d
 NIL_UUID_UNIT = NIL_UUID.replace("}-", "}" + UNIT_DASH)  # the nil UUID as a unit name spells it
 H16, V4 = r"[0-9A-Fa-f]{1,4}", r"(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}"
 IPV4_PLACEHOLDER = "[IPv4]"  # the placeholder mask() spares a fact, where four dotted numbers are a version
-# The login a home directory names, of 3 characters or more: a shorter one, such as "a", is also a word.
-HOME_LOGIN = re.compile(r"/home/(?!<)([A-Za-z_][\w.-]+?\w)\.?(?![\w.+-])")
+# The characters of a word in any script: \w lacks an accent or a vowel sign that stands on its own (u and U+0308, or in
+# Hindi and Thai) and a joiner between letters, so past Latin all count but the blocks of punctuation and of symbols
+WORD = r"\w\u0300-\u1fff\u200c\u200d\u2c00-\u2dff\u3021-\ufe2f\ufffd\U00010000-\U0010ffff"
+# The login a home directory names, of 3 characters or more: a shorter one, such as "a", is also a word. One without a
+# letter or an underscore, as 1.5 or 2026-12-21, which useradd takes too, is also a version or a date.
+HOME_LOGIN = re.compile(rf"/home/(?=[\d.+-]*[^\W\d])([{WORD}.][{WORD}.+-]+?[{WORD}+-])\.?(?![{WORD}.+-])")
 LOGINS_MAX = 32  # logins mask() hides by name: each is one more alternative at every word of every quote
 IPV6 = (  # the full and the compressed forms, and an IPv4 address embedded after six groups or after ::, as ::ffff:
     rf"(?:{H16}:){{7}}{H16}|(?:{H16}:){{1,7}}:|(?:{H16}:){{1,6}}:{H16}|(?:{H16}:){{1,5}}(?::{H16}){{1,2}}"
@@ -1389,8 +1629,13 @@ IPV6 = (  # the full and the compressed forms, and an IPv4 address embedded afte
 )
 # Not right after a group of 1 to 4 hex digits and its colon, as in the tail of 1:2:3:4:5:6:7:8:9, nor after ::
 NOT_AFTER_GROUP = "(?<!::)" + "".join(rf"(?<!\b[0-9A-Fa-f]{{{n}}}:)" for n in range(1, 5))
-EMAIL = re.compile(  # an email address, but not a systemd unit such as getty@tty1.service
-    r"(?<![\w.%+-])(?:[\w.%+-]*<[\w-]+>|[\w.%+-]+)@(?:[\w-]+\.)+"  # or a name redacted, as john.<username-redacted>
+# An address with its zone, as fe80::1%wlan0, but not within a longer run of groups: a colon after it ends it, as in
+# fe80::1: timed out, unless another colon or a whole group follows
+IPV6_ADDRESS = rf"(?:{IPV6})(?:%[\w.-]+|(?!\w|::|:{H16}(?!\w)|\.\d))"
+MAC = rf"{HEX_BEFORE}(?:[0-9A-Fa-f]{{2}}:){{5}}[0-9A-Fa-f]{{2}}{HEX_AFTER}"  # the colon form
+# An email address, its name redacted or not (john.<username-redacted>@…), but not a systemd unit: getty@tty1.service
+EMAIL = re.compile(
+    rf"(?<![{WORD}.%+-])(?:[{WORD}.%+-]*<[\w-]+>|[{WORD}.%+-]+)@(?:[\w-]+\.)+"
     r"(?!(?:service|socket|timer|target|mount|slice|scope)\b)[A-Za-z]{2,}\b"
 )
 IDENTIFIERS = (
@@ -1411,18 +1656,24 @@ IDENTIFIERS = (
     (re.compile(r"(?<=/by-id/)(?![<\[]|dm-name-)[\w.:#+=@-]+?(?=-part\d+\b|\.?(?![\w.:#+=@-]))"), "[serial]"),
     (re.compile(r"(?<=by\\x2did-)(?![<\[]|dm\\x2dname\\x2d)(?:[\w.:]|\\x[0-9a-f]{2})+?"
                 r"(?=\\x2dpart\d+\b|\.(?:device|swap|mount|service)\b|(?![\w.:]|\\x))"), "[serial]"),
+    # An IPv6 address with six groups of two digits in a row, as 2a00:11:22:33:44:55:66:0, which read as a MAC address;
+    # at most two groups, of four digits and a colon, stand before those six, so a long word is not read to its end
+    (re.compile(rf"(?<![\w.]){NOT_AFTER_GROUP}(?=[0-9A-Fa-f:]{{0,10}}{MAC}(?!\w)){IPV6_ADDRESS}"), "[IPv6]"),
     (re.compile(rf"{HEX_BEFORE}(?:[0-9A-Fa-f]{{2}}_){{5}}[0-9A-Fa-f]{{2}}{HEX_AFTER}"), "[BT MAC]"),  # underscore form
-    (re.compile(rf"{HEX_BEFORE}(?:[0-9A-Fa-f]{{2}}:){{5}}[0-9A-Fa-f]{{2}}{HEX_AFTER}"), "[MAC]"),  # colon form
+    (re.compile(MAC), "[MAC]"),
     (re.compile(rf"{HEX_BEFORE}(?:[0-9A-Fa-f]{{2}}-){{5}}[0-9A-Fa-f]{{2}}{HEX_AFTER}"), "[MAC]"),  # IEEE's dash form
     (re.compile(r"(?<=\b(?:en|wl|ww)x)[0-9a-f]{12}\b"), "[MAC]"),  # in a NIC's name by MAC, as enx00e04c680001
-    (re.compile(r"/home/(?!<)[A-Za-z0-9._@-]+"), "/home/<user>"),  # with a domain, as SSSD may name it: /home/a@AD
+    (re.compile(rf"/home/(?!<)[{WORD}.@+-]+"), "/home/<user>"),  # with a domain, as SSSD may name it: /home/a@AD
     # A NetworkManager keyfile's name, its connection's: a Wi-Fi network's SSID unless renamed, as Chris' Net. It ends
-    # at a quote before a colon or a line's end, at ": ", or at a line's end, else at a quote no word character
+    # at what ry-verify's permission row or NetworkManager's load warning puts after it, else at a quote before ": " or
+    # a line's end, else at a quote before a colon, at ": ", or at a line's end, else at a quote no word character
     # follows, else at its first quote
-    (re.compile(r"(?<=/system-connections/)(?:[^/\n]+(?=\.nmconnection\b)|[^/\n]+?(?=[\"'](?=:|$|\n)|: |$|\n)"
+    (re.compile(r"(?<=/system-connections/)(?:[^/\n]+(?=\.nmconnection\b)"
+                r"|[^/\n]+?(?=: (?:[0-7]+ [^:\n]+:[^:\n]+ \((?:un)?expected|stat (?:failed|output)|sudo cache lapsed)"
+                r"|\"(?:: failed|$|\n))"
+                r"|[^/\n]+?(?=[\"'](?:: |$|\n))|[^/\n]+?(?=[\"']:|: |$|\n)"
                 r"|[^/\n]+?(?=[\"'](?!\w))|[^/\n]+?(?=[\"']))"), "[connection]"),
-    # With a zone, as fe80::1%wlan0, and after a label's colon, as src:fe80::1, but not within a longer run of groups
-    (re.compile(rf"(?<![\w.]){NOT_AFTER_GROUP}(?:{IPV6})(?:%[\w.-]+)?(?![\w:]|\.\d)"), "[IPv6]"),
+    (re.compile(rf"(?<![\w.]){NOT_AFTER_GROUP}{IPV6_ADDRESS}"), "[IPv6]"),  # also after a label's colon: src:fe80::1
     # Four dotted numbers after a word character, ., -, :, /, or inxi's v:, or before a word character or a fifth
     # number, are a version, as in linux-firmware-1.20.3.4; after // they are a URL's host, and after -, :, or / before
     # a port, as in sshd@3-10.0.0.2:22-…, an address.
@@ -1503,6 +1754,20 @@ def sanitized_head(text: str, keep: int) -> str:
     return sanitize(text)
 
 
+RUNS_ON = re.compile(r"SerialNumber: |/system-connections/")  # what opens an identifier that can hold blanks
+
+
+def sanitized_tail(text: str, keep: int) -> str:
+    """Return text sanitized; past SCAN_LIMIT, only its tail from a blank on, when that holds over keep characters."""
+    blank = text.find(" ", len(text) - SCAN_LIMIT, len(text) - keep) if len(text) > SCAN_LIMIT else -1
+    # an escape can span the blank, and so can an identifier that holds blanks, whose end would show
+    if blank > 0 and not ESCAPE_START.search(text) and not RUNS_ON.search(text, 0, blank + 1):
+        tail = sanitize(text[blank:])
+        if len(tail) > keep:  # its last keep characters read as the whole text's
+            return tail
+    return sanitize(text)
+
+
 def quote(text: str) -> str:
     """Return a log line sanitized and cut to QUOTE_LIMIT characters."""
     text = sanitized_head(text, QUOTE_LIMIT)
@@ -1560,6 +1825,7 @@ class Match:
     text: str  # masked quote
     boot: str = ""
     when: dt.datetime | None = None
+    logged: str = field(default="", repr=False)  # a dmesg or journal message as far as the rules read it, not masked
 
 
 @dataclass
@@ -1598,7 +1864,7 @@ class Finding:
     def lines(self) -> str:
         """Return the evidence line references as ranges: BR 12, 40-41 · VJ 7 (the dash is an en dash)."""
         logs = zip(LOG_TAGS, self.line_numbers(), strict=True)
-        return f"{NBSP}· ".join(f"{tag} {ranges(nos, LINE_RUNS)}" for tag, nos in logs if nos)  # no line opens with ·
+        return f"{NBSP}· ".join(f"{tag} {cell_ranges(nos)}" for tag, nos in logs if nos)  # no line opens with ·
 
 
 @dataclass
@@ -1611,6 +1877,7 @@ class Action:
     commands: list[str]
     done_when: str
     findings: list[str] = field(default_factory=list)  # the IDs of the findings the action answers
+    reboots: bool = False  # whether it asks for a reboot, past which journalctl -b no longer means the captured boot
 
 
 Estimate = tuple[dt.datetime, float]  # the kernel start as estimated, and the estimate's half-width in seconds
@@ -1621,7 +1888,44 @@ class Foreign(NamedTuple):
 
     words: str  # the verdict's, as house markup: another machine (VJ 4: Intel CPU, not AMD)
     fact: str  # the key fact's: run on another machine (VJ 4: Intel CPU, not AMD)
-    line: int  # the log record that shows it; the header's for a start before the captured boot
+    line: int  # the log record that shows it; the one that dates the run for a start before the captured boot
+
+
+class Clocks(NamedTuple):
+    """The clocks that can have stamped a run, in seconds since the kernel start by the last of them, the capture's."""
+
+    zero: dt.datetime = dt.datetime.min  # that start: the messages' estimate, else the capture time less inxi's uptime
+    timed: bool = False  # whether it is the messages', so that a stamp of that clock gives a time since it
+    half: float = 0.0  # its half-width; a time nearer to it than that can lie on either side of it
+    sure: bool = False  # whether the date line states that clock's UTC offset, and inxi's uptime bears its start out
+    window: tuple[float, float] = (-math.inf, math.inf)  # the earliest and latest it can be, a second's margin added
+    early: tuple[tuple[float, float, float], ...] = ()  # the same by each earlier clock, and how long it ran at most
+    prior: float = -math.inf  # the previous boot's last entry
+    # whether dmesg has lost the boot and lags inxi's uptime: a sleep lost with it stopped dmesg's clock, or the
+    # journal's was set back since the last message, which looks the same
+    lags: bool = False
+
+    @property
+    def odd(self) -> bool:
+        """Return whether the previous boot ended on yet another clock, one ahead of the captured boot's."""
+        return all(self.prior > clock[1] for clock in (self.window, *self.early))
+
+
+class Placed(NamedTuple):
+    """Where a run lies against the captured boot, as far as the logs settle it: the one answer the report states."""
+
+    side: str = ""  # "before" its kernel start or "during" it; "" where one reading puts it before and another in it
+    start: float | None = None  # seconds since the kernel start, negative before it; None where the logs leave it open
+    end: float | None = None
+    sole: bool = True  # whether the clock at the capture alone gave the stamp that places it
+    split: bool = False  # whether its own two stamps show two clocks: set back as it ran, or either side of the start
+    why: str = ""  # what leaves it without a start
+    key: tuple[int, float] = (2, 0.0)  # its place in the timeline: row_key()
+
+    @property
+    def lead(self) -> str:
+        """Return how long before the kernel start it started, as 20 min before; before alone where that is open."""
+        return "before" if self.start is None else f"{duration_text(-self.start)} before"
 
 
 @dataclass
@@ -1641,9 +1945,15 @@ class Model:
     keyword_entries: dict[str, int]  # journal entries with failure keywords per boot
     actions: list[Action]
     foreign: list[Foreign]  # why the ry-verify log is not this boot's: foreign_log(), [] when it is
+    cmdline: tuple[int, list[VerifyItem]] = field(default_factory=lambda: (0, []))  # cmdline_rows()
     ij: InstallLog | None = None  # the ry-install log, when the command line names one
     install_foreign: list[Foreign] = field(default_factory=list)  # why it is not this system's: install_foreign()
-    install_order: str = ""  # whether it ended "before" or "during" the captured boot (install_order()); "" unknown
+    clocks: Clocks = field(default_factory=Clocks)  # boot_clocks()
+    verify_at: Placed = field(default_factory=Placed)  # the ry-verify run: place_run()
+    install_at: Placed = field(default_factory=Placed)  # the ry-install run
+    install_order: str = ""  # its side
+    install_first: bool | None = None  # whether ry-install ended before ry-verify started: install_first()
+    captures: dict[str, float] = field(default_factory=dict)  # seconds since the kernel start: capture_points()
 
 
 def consecutive_runs(numbers: Iterable[int]) -> list[tuple[int, int]]:
@@ -1657,7 +1967,8 @@ def consecutive_runs(numbers: Iterable[int]) -> list[tuple[int, int]]:
     return out
 
 
-LINE_RUNS = 40  # line ranges a table cell lists per log: about eight lines in a card's column, never a page
+LINE_RUNS = 40  # line ranges a table cell lists per log: about eight lines in a card's column, 43 in the watch table's
+RECORD_RUNS = 26  # and a Record cell: 29 lines, so a section's heading and two rows, which stay together, fit a page
 
 
 def ranges(numbers: Iterable[int], limit: int = 0) -> str:
@@ -1667,6 +1978,11 @@ def ranges(numbers: Iterable[int], limit: int = 0) -> str:
     text = ", ".join(f"{a}–{b}" if b > a else str(a) for a, b in shown)
     rest = len(runs) - len(shown)
     return f"{text} and {plural(rest, 'more range')}" if rest else text
+
+
+def cell_ranges(numbers: Sequence[int], limit: int = LINE_RUNS, digits: int = 6) -> str:
+    """Return numbers as up to limit ranges for a cell; past digits digits, where one takes two lines, half as many."""
+    return ranges(numbers, limit if max(numbers) < 10**digits else limit // 2)
 
 
 def plural(n: int, noun: str, nouns: str = "") -> str:
@@ -1702,10 +2018,21 @@ def no_journal(m: Model, *, lead: bool = False) -> str:
     return "No journal entries" if lead else "no journal entries"
 
 
+def unread_dmesg(m: Model) -> str:
+    """Return the clause that counts the dmesg lines the parser could not read; "" without one."""
+    return f"; {not_read(m.br.dmesg_unparsed, 'dmesg')}" if m.br.dmesg_unparsed else ""
+
+
 def unread_lines(m: Model, boot: str) -> int:
     """Return how many lines of a boot's journal section the parser could not read."""
     first, last = m.br.sections.get(f"journal-{boot}", (1, 0))
     return sum(1 for n in m.br.journal_unparsed if first <= n <= last)
+
+
+def unread_clause(m: Model, boots: Iterable[str]) -> str:
+    """Return the clause that counts the journal lines of these boots the parser could not read; "" without one."""
+    lost = [f"{plural(n, 'journal line')} of the {boot} boot" for boot in boots if (n := unread_lines(m, boot))]
+    return f"; {series(lost)} could not be read" if lost else ""
 
 
 def unread_boots(m: Model) -> list[str]:
@@ -1713,8 +2040,24 @@ def unread_boots(m: Model) -> list[str]:
     return [b for b in ("current", "previous") if unread_lines(m, b) and not any(e.boot == b for e in m.br.journal)]
 
 
+def with_login(text: str) -> str:
+    """Return a bug-report text with the redacted login put back, as patterns read it; quotes keep the placeholder."""
+    return LOGIN_HIDDEN.sub(STATE.login, text) if STATE.login else text
+
+
+def as_logged(text: str) -> str:
+    """Return a text that with_login() completed with the login's placeholder in its place again, for display."""
+    return re.sub(rf"\b{re.escape(STATE.login)}\b", "<username-redacted>", text) if STATE.login else text
+
+
+def has_keyword(text: str) -> bool:
+    """Return whether a bug-report text holds a failure keyword, read with the login put back."""
+    return KEYWORD_RE.search(with_login(text)) is not None
+
+
 def match_rule(stream: str, text: str, ident: str = "", *, shutdown: bool = False) -> Rule | None:
     """Return the first rule matching a line of a stream, honoring process and shutdown-window limits."""
+    text = with_login(text)
     for rule in RULES:
         if stream not in rule.streams or (rule.window == "shutdown" and not shutdown):
             continue
@@ -1726,9 +2069,18 @@ def match_rule(stream: str, text: str, ident: str = "", *, shutdown: bool = Fals
 
 
 CONTEXT_SPAN = 3  # lines after a match, or after a line claimed with it, that can belong to the same event
+TRACE_SPAN = 50  # lines from the one that heads a call trace down to it: modules, registers, other processes' entries
+TRACE_TASK = re.compile(r"CPU: \d+ (?:UID: \d+ )?PID: \d+ Comm: ")  # the line above a call trace on its process
+# The lines the kernel prints right above any call trace: the process, its registers, and, for a splat or a lockup, the
+# modules, whose list can run over into an indented line
+TRACE_ABOVE = re.compile(
+    r"Modules linked in:| (?!\S+\+0x)\w|CPU: \d|Tainted: \[|Hardware name: |(?:Workqueue|Stopper|Sched_ext|Code|rcu"
+    r"|R(?:[ISB]P|[A-D]X|[SD]I|\d\d)|[CF]S|CR2|DR[03]|PKRU): "
+)
+TRACE_BURST = 5  # s; a journal entry further above a call trace is not of its event
 # A pattern with a gap (amdgpu.*timeout) rescans a message once per keyword, so a message is read up to a limit.
 SCAN_LIMIT = 4096  # characters of a message the rules read: four times the kernel's longest record
-Event = tuple[Rule, str, int, bool]  # an open event: its rule, source, last line's index, and whether that matched
+Event = tuple[Rule, str, int, bool]  # an open event: its rule, source, last line's index, whether a lead can follow it
 
 
 def event_source(text: str) -> str:
@@ -1740,25 +2092,73 @@ def event_rule(event: Event | None, index: int, text: str) -> Rule | None:
     """Return the open event's rule when a line no rule matches belongs to it, else None."""
     if event is None or index - event[2] > CONTEXT_SPAN or event_source(text) != event[1]:
         return None
-    rule, _, _, matched = event
-    return rule if any(p.search(text) for p in CONTEXT[rule.key] + (LEAD[rule.key] if matched else [])) else None
+    rule, _, _, leads = event
+    return rule if any(p.search(text) for p in CONTEXT[rule.key] + (LEAD[rule.key] if leads else [])) else None
 
 
 def claim(event: Event | None, index: int, text: str) -> tuple[Rule | None, Event | None]:
     """Return the rule that claims a kernel line, by its patterns or as the open event's, and the event after it."""
+    text = with_login(text)
     hit = match_rule("dmesg", text)
     rule = hit or event_rule(event, index, text)
     if rule and (rule.context or rule.lead):
-        event = (rule, event_source(text), index, hit is not None)
+        leads = hit is not None and not any(p.search(text) for p in CONTEXT[rule.key])
+        event = (rule, event_source(text), index, leads)
     return rule, event
+
+
+def failed_starts(br: BugReport) -> dict[int, str]:
+    """Return, by line, each "Failed to start" entry right after a unit's result, with that unit's name put in."""
+    # systemd logs "<unit>: Failed with result '…'", then "Failed to start <description>.", which names no unit.
+    units: dict[tuple[str, str], str] = {}  # (boot, PID) -> the unit whose result that manager's last entry gives
+    out = {}
+    for j in br.journal:
+        if j.process == "systemd":
+            text = with_login(j.text)
+            unit, hit = units.get((j.boot, j.pid)), UNIT_RESULT.match(text, 0, SCAN_LIMIT)
+            units[j.boot, j.pid] = hit[1] if hit else ""
+            if unit and text.startswith("Failed to start "):
+                out[j.no] = text.replace("Failed to start ", f"Failed to start {unit} - ", 1)
+    return out
+
+
+def cut_trace(br: BugReport, boot: str) -> int:
+    """Return the line of the call trace whose event a boot's journal section opens inside, as its lines show, or 0."""
+    entries = [e for e in br.journal if e.boot == boot]
+    inside = True
+    for e in entries:
+        if abs((e.when - entries[0].when).total_seconds()) > TRACE_BURST:
+            break
+        if not e.from_kernel:
+            continue
+        text = with_login(e.text[:SCAN_LIMIT])
+        if text.startswith("Call Trace:"):
+            return e.no if inside else 0
+        # an event that lists the modules opens with a line the rules know, so any other above the list is its own, too
+        inside = text.startswith("Modules linked in:") or (inside and TRACE_ABOVE.match(text) is not None)
+    return 0
 
 
 def attribute(br: BugReport) -> dict[str, Finding]:
     """Attribute the dmesg lines, journal entries, and inxi lines a rule knows to that rule's finding."""
     found: dict[str, Finding] = {}
+    # A dmesg that lost the boot can have lost a line that heads a call trace, the nearest right above its first one.
+    lost = br.dmesg[0].no - 1 if br.dmesg and not holds_boot(br) else -math.inf
+    heads: dict[tuple[str, str], float] = {  # per log and boot, the last such line
+        ("dmesg", ""): lost,
+        # journald drops its oldest files, so the first trace of a boot's section can have lost that line as well
+        **{("journal", boot): cut_trace(br, boot) - TRACE_SPAN for boot in ("current", "previous")},
+    }
+    # per process line in dmesg, how far below such a line each copy stands, and whether dmesg shows that one
+    depths: dict[str, list[tuple[float, bool]]] = {}
 
     def add(rule: Rule, match: Match) -> None:
-        """Add one evidence line to its rule's finding."""
+        """Add one evidence line to its rule's finding, a call trace under no line that heads one to LONE_TRACE's."""
+        log = (match.stream, match.boot)
+        if rule.key in TRACE_HEADS and "Call Trace:" not in with_login(match.logged):
+            heads[log] = match.no
+        if rule.key == "call-trace" and match.no - heads.get(log, -math.inf) > TRACE_SPAN:
+            rule = LONE_TRACE
         f = found.setdefault(
             rule.key, Finding(rule.key, rule.title, rule.area, rule.severity, rule.explanation, rule.action)
         )
@@ -1768,25 +2168,44 @@ def attribute(br: BugReport) -> dict[str, Finding]:
     for k, e in enumerate(br.dmesg):
         rule, event = claim(event, k, e.text[:SCAN_LIMIT])
         if rule:
-            add(rule, Match("dmesg", e.no, quote(f"[{e.t:12.6f}] {e.text}")))
+            add(rule, Match("dmesg", e.no, quote(f"[{e.t:12.6f}] {e.text}"), logged=e.text[:SCAN_LIMIT]))
+        if TRACE_TASK.match(with_login(e.text)):
+            head = heads["dmesg", ""]
+            depths.setdefault(e.text, []).append((e.no - head, head > lost))
+    # The current journal can lack a trace's first line, so a trace that dmesg holds too stands as far below one as it
+    # does there; where dmesg shows none, the journal's own counts if it is further up. Of equal process lines the last
+    # goes with the last, as dmesg drops the oldest.
+    in_dmesg = {
+        j.no: depths[j.text].pop()
+        for j in reversed(br.journal)
+        if j.boot == "current" and j.from_kernel and depths.get(j.text)
+    }
     previous = [e for e in br.journal if e.boot == "previous"]
-    # A clock set back during that boot left the stamps before it running ahead of its shutdown, as in kernel_pairs().
+    # A clock set back during that boot left the stamps before it running ahead of its shutdown, as in clock_step().
     stepped = max((b.no for a, b in itertools.pairwise(previous) if (a.when - b.when).total_seconds() > 60), default=0)
     previous = [e for e in previous if e.no >= stepped]  # the entries after its clock last went back
     last_prev = max((e.when for e in previous), default=None)
     window = [e for e in previous if last_prev and (last_prev - e.when).total_seconds() <= SHUTDOWN_WINDOW]
-    tail = {e.no for e in window} if any(SHUTDOWN_MARK.search(e.text, 0, SCAN_LIMIT) for e in window) else set()
+    stops = any(SHUTDOWN_MARK.search(with_login(e.text), 0, SCAN_LIMIT) for e in window)
+    tail = {e.no for e in window} if stops else set()
     event, kernel, boot = None, 0, ""  # in the journal, an event's lines are counted among the kernel's entries
+    starts = failed_starts(br)
     for j in br.journal:
         if j.boot != boot:  # an event of the current boot's last entries never claims the previous boot's first
             event, boot = None, j.boot
-        head = j.text[:SCAN_LIMIT]
-        rule = match_rule("journal", head, j.ident, shutdown=j.no in tail)
-        if rule is None and j.ident == "kernel":  # kernel warnings repeat in the journal; dmesg rules know them
+        if j.no in in_dmesg:
+            depth, shown = in_dmesg[j.no]
+            own = math.inf if shown else heads.get(("journal", "current"), -math.inf)
+            heads["journal", "current"] = min(j.no - depth, own)
+        head = starts.get(j.no, j.text)[:SCAN_LIMIT]
+        rule = match_rule("journal", head, j.process, shutdown=j.no in tail)
+        if rule is None and j.from_kernel:  # kernel warnings repeat in the journal; dmesg rules know them
             rule, event = claim(event, kernel, head)
         if rule:
-            add(rule, Match("journal", j.no, quote(j.line), j.boot, j.when))
-        kernel += j.ident == "kernel"
+            add(rule, Match("journal", j.no, quote(j.line), j.boot, j.when, head))
+        if j.process == "systemd" and OOM_RESULT in with_login(head):  # beside the rule that claims it as a failed unit
+            add(OOM_RULE, Match("journal", j.no, quote(j.line), j.boot, j.when, head))
+        kernel += j.from_kernel
     for n, line in br.inxi:
         head = line[:SCAN_LIMIT]
         if rule := match_rule("inxi", head):
@@ -1797,10 +2216,10 @@ def attribute(br: BugReport) -> dict[str, Finding]:
 
 def inxi_line_at(br: BugReport, start: int, joined: str, rule: Rule) -> tuple[int, str]:
     """Return the line of a joined inxi line where the rule matches, as (line number, text stripped)."""
-    hit = next((h for p in COMPILED[rule.key] if (h := p.search(joined))), None)
+    hit = next((h for p in COMPILED[rule.key] if (h := p.search(with_login(joined)))), None)
     end = 0
     for n, part in br.inxi_parts.get(start, []):
-        end += len(part) + 1  # the part and the space that joins the next one
+        end += len(with_login(part)) + 1  # the part and the space that joins the next one
         if hit is None or hit.start() < end:
             return n, part.strip()
     return start, joined.strip()
@@ -1815,12 +2234,14 @@ def apply_mitigations(found: dict[str, Finding], vj: VerifyLog) -> None:
         related = [i for i in vj.items if re.search(rule.mitigated_by, i.text)]
         if any(i.counted in ("FAIL", "GEN_FAIL", "WARN") for i in related):
             continue
-        devices = evidence_devices(f) if rule.covers else []
+        devices = evidence_devices(f) if rule.covers else set()
         if devices is None:
             continue
-        if ok := [i for i in related if i.status == "OK" and names_devices(f"{i.heading} {i.text}", devices)]:
+        # the devices each heading leaves its records to name; one can stand over thousands of them
+        left = {h: devices - named_devices(h) for h in {i.heading for i in related}}
+        if ok := [i for i in related if i.status == "OK" and left[i.heading] <= named_devices(i.text)]:
             hit = ok[-1]
-            under = f" under {clip(quote(hit.heading), 60)}" if not names_devices(hit.text, devices) else ""
+            under = f" under {clip(quote(hit.heading), 60)}" if not devices <= named_devices(hit.text) else ""
             f.severity = "INFO"
             f.notes.append(
                 f"ry-verify reports the mitigation in place (VJ {hit.no}{under}: {clip(quote(hit.text), QUOTE_CLIP)})."
@@ -1839,20 +2260,23 @@ def cite_records(found: dict[str, Finding], vj: VerifyLog) -> None:
 USB_ID = re.compile(r"\b[0-9A-Fa-f]{4}:([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})\.")  # a HID device: bus:vendor:product.N
 
 
-def evidence_devices(f: Finding) -> list[str] | None:
-    """Return, per evidence line, the name a mitigation must give its device, lowercased; None when one has none."""
-    out = []
+# A device as SDL_GAMECONTROLLER_IGNORE_DEVICES names it, lowercased; a lookahead, as two names can share a part
+DEVICE_NAME = re.compile(r"(?<![a-z0-9])(?=(0x[0-9a-f]{4}/0x[0-9a-f]{4})(?![a-z0-9]))")
+
+
+def evidence_devices(f: Finding) -> set[str] | None:
+    """Return the names a mitigation must give the evidence lines' devices, lowercased; None when a line has none."""
+    out = set()
     for mt in f.matches:
-        if (ids := USB_ID.search(mt.text)) is None:
+        if (ids := USB_ID.search(with_login(mt.logged))) is None:
             return None
-        out.append(f"0x{ids.group(1)}/0x{ids.group(2)}".lower())
+        out.add(f"0x{ids.group(1)}/0x{ids.group(2)}".lower())
     return out
 
 
-def names_devices(text: str, devices: Sequence[str]) -> bool:
-    """Return whether text names each device, as a whole word, ignoring case."""
-    low = text.lower()
-    return all(re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", low) for name in devices)
+def named_devices(text: str) -> set[str]:
+    """Return the devices text names, each as a whole word, lowercased."""
+    return set(DEVICE_NAME.findall(text.lower()))
 
 
 def hardware_mismatch(log: JsonlLog) -> VerifyItem | None:
@@ -1866,12 +2290,6 @@ def actionable(vj: VerifyLog) -> list[VerifyItem]:
     return [i for i in vj.items if i.counted in ("FAIL", "GEN_FAIL", "WARN") and i is not mismatch]
 
 
-def generator_failures(vj: VerifyLog) -> tuple[int, int]:
-    """Return ry-verify's generator failures: those its records show, and those it counted beyond them."""
-    shown = sum(1 for i in actionable(vj) if i.counted == "GEN_FAIL")
-    return shown, max(vj.totals["gen_fail"] - shown, 0)
-
-
 CPU_VENDORS = (
     ("AMD", re.compile(r"\b(?:AMD|Ryzen|EPYC|Athlon|Threadripper)\b", re.IGNORECASE)),
     ("Intel", re.compile(r"\b(?:Intel|Xeon|Celeron|Pentium)\b|\bCore\(TM\)", re.IGNORECASE)),
@@ -1880,7 +2298,7 @@ CPU_VENDORS = (
 
 def cpu_vendor(cpu: str) -> str:
     """Return the vendor a CPU model string names, AMD or Intel, or "" when it names neither."""
-    return next((name for name, pattern in CPU_VENDORS if pattern.search(cpu)), "")
+    return next((name for name, pattern in CPU_VENDORS if pattern.search(with_login(cpu))), "")
 
 
 def detected_cpu(log: JsonlLog) -> tuple[int, str] | None:
@@ -1905,12 +2323,13 @@ def verify_findings(vj: VerifyLog) -> list[Finding]:
     """Group ry-verify FAIL, GEN_FAIL, and WARN records into findings by status, phase, and section."""
     groups: dict[tuple[str, str, str], list[VerifyItem]] = {}
     for item in actionable(vj):
-        groups.setdefault((item.counted, item.phase, item.section), []).append(item)
+        groups.setdefault((item.counted, item.phase, section_key(item.section)), []).append(item)
     out = []
-    for (status, phase, section), items in groups.items():
+    for (status, phase, name), items in groups.items():
         severity = "LOW" if status == "WARN" else "MED"
+        section = items[0].section  # the first of those that read alike once masked
         title = f"ry-verify {status}: {section_title(section)} ({phase})"
-        f = Finding(f"verify-{status}-{phase}-{section}", title, "ry-verify", severity, "", "")
+        f = Finding(f"verify-{status}-{phase}-{name}", title, "ry-verify", severity, "", "")
         f.matches = [Match("verify", i.no, quote(f"{i.status}: {i.text}")) for i in items]
         f.anchor = verify_anchor(phase, section)
         out.append(f)
@@ -1925,6 +2344,12 @@ def verify_script(vj: VerifyLog) -> str:
     return script_word(vj.header, VERIFY_SCRIPT, " --verify")
 
 
+def pasteable(text: str) -> bool:
+    """Return whether text copied from the page is the text: unmasked, no white space but single spaces, no U+FFFD."""
+    printed = sanitize(text).translate({k: c for k, (c, _) in stand_ins(text, "PlexM").items()})
+    return printed == text and not re.search(rf"[^\S ]|  |{FFFD}", text)
+
+
 def script_word(header: Mapping[str, Any], default: str, flag: str) -> str:
     """Return the script a JSONL header's argv names first as one fish word, a home directory as ~; else default."""
     argv = header.get("argv")
@@ -1932,7 +2357,7 @@ def script_word(header: Mapping[str, Any], default: str, flag: str) -> str:
     home = re.fullmatch(r"/home/[^/]+/(.+)", path)
     shown = home.group(1) if home else path
     word = f"~/{fish_quote(shown)}" if home else fish_quote(shown)
-    unfit = not path.startswith("/") or sanitize(shown) != shown or re.search(r"[^\S ]", shown)
+    unfit = not path.startswith("/") or not pasteable(shown)
     return default if unfit or len(f"{word}{flag}") > COMMAND_WIDTH else word
 
 
@@ -1943,6 +2368,12 @@ def section_title(section: str) -> str:
     text = "".join(p if i % 2 else p.lower() for i, p in enumerate(parts))
     text = re.sub(r"^wifi", "wi-Fi", re.sub(r"^preamble", "before the checks", text))
     return clip(sanitize(text[:1].upper() + text[1:]), SECTION_CLIP)  # again: a login lowercased past the first word
+
+
+def section_key(section: str) -> str:
+    """Return a ry-verify section name as a finding's key holds it: as read, or as its title when that masks it."""
+    title = section_title(section)
+    return title if PLACEHOLDER.search(title) else section
 
 
 def verify_anchor(phase: str, name: str) -> str:
@@ -1968,7 +2399,7 @@ KERNEL_FIELD = r"Kernel:\s*(\S+)"  # the kernel release in inxi's System block, 
 def kernel_release(br: BugReport) -> str:
     """Return the kernel release the bug report names, as written: inxi's, else the uname line's; "" without one."""
     found = re.search(KERNEL_FIELD, inxi_blocks(br).get("System", "")) or re.match(r"Linux \S+ (\S+)", br.uname)
-    return found[1] if found else ""
+    return as_logged(found[1]) if found else ""
 
 
 def fits_redacted(parts: Sequence[str], text: str) -> bool:
@@ -1994,65 +2425,231 @@ def other_kernel(br: BugReport, vj: VerifyLog) -> tuple[int, str, str] | None:
     return None if fits_redacted(PLACEHOLDER.split(ours), theirs) else (vj.events["KERNEL_RELEASE"][0], theirs, ours)
 
 
-CMDLINE_ROW = re.compile(r"(\S+): (active|NOT in cmdline)")  # ry-verify's /proc/cmdline rows, one per managed token
+# ry-verify's /proc/cmdline rows, one per managed token; the last form names another token that is on the line too
+CMDLINE_ROW = re.compile(r"(\S+): (active|NOT in cmdline|another value follows in cmdline \((\S+)\))")
 
 
 def cmdline_rows(br: BugReport, vj: VerifyLog) -> tuple[int, list[VerifyItem]]:
     """Return how many command line tokens ry-verify checked and its rows the bug report's command line contradicts."""
-    tokens = set(br.cmdline.split())
+    whole = len(br.cmdline) <= SCAN_LIMIT  # as every kernel's is; a longer line is read up to a blank before the limit
+    tokens = set((br.cmdline if whole else br.cmdline[:SCAN_LIMIT].rpartition(" ")[0]).split())
     here = [i for i in vj.items if (i.phase, i.section, i.heading) == ("runtime", "KERNEL CMDLINE", "")]
     rows = [(i, hit) for i in here if (hit := CMDLINE_ROW.fullmatch(i.text))]
     if not tokens:
         return 0, []
     hidden = [PLACEHOLDER.split(t) for t in tokens if PLACEHOLDER.search(t)]  # each redacted token's parts
+
+    def fits(token: str) -> bool:
+        """Return whether the line holds the token, or can: past the limit, or behind a placeholder."""
+        return token in tokens or not whole or any(fits_redacted(parts, token) for parts in hidden)
+
     differing = [
         i
         for i, hit in rows
-        if (hit[1] in tokens) != (hit[2] == "active")
-        and not (hit[2] == "active" and any(fits_redacted(parts, hit[1]) for parts in hidden))
+        if (hit[1] in tokens if hit[2] == "NOT in cmdline" else not all(map(fits, filter(None, hit.group(1, 3)))))
     ]
     return len(rows), differing
 
 
-def before_start(start: Estimate, when: dt.datetime) -> float:
-    """Return how many seconds before the estimated kernel start a wall-clock time lies; 0 or less when it does not."""
-    return (start[0] - when).total_seconds() - start[1] - 1
+class Reading(NamedTuple):
+    """Where a log's stamp lies against the captured boot's kernel start, by every clock that can have given it."""
+
+    side: str  # as Placed.side
+    since: float | None  # seconds since the kernel start; None where the readings differ or no message dates it
+    sole: bool  # whether only the clock at the capture can have given it
+    past: bool | None  # whether it follows the previous boot's last entry, if one shows; None where its readings differ
+    how: str  # how the reading that puts it in the boot takes it, where another puts it before
+    why: str  # what parts its readings
 
 
-def clock_set_back(start: Estimate, captured: dt.datetime | None) -> bool:
-    """Return whether the bug report's capture time lies before the kernel start of the boot it captures."""
-    return captured is not None and before_start(start, captured) > 0
+ZONE_SPAN = dt.timedelta(hours=1)  # daylight saving time moves a zone's UTC offset no further; a change of zone can
 
 
-def previous_end(br: BugReport) -> dt.datetime | None:
-    """Return the previous boot's last journal stamp after its clock last went back; None without, or past capture."""
-    previous = [e for e in br.journal if e.boot == "previous"]
-    # A clock set back during that boot left the stamps before it running ahead of its shutdown, as in kernel_pairs().
-    stepped = max((b.no for a, b in itertools.pairwise(previous) if (a.when - b.when).total_seconds() > 60), default=0)
-    last = max((e.when for e in previous if e.no >= stepped), default=None)
-    return None if last is None or (br.captured is not None and last > br.captured) else last  # clocks that disagree
+def wall_stamps(br: BugReport, when: dt.datetime, verify: dt.datetime | None = None) -> tuple[dt.datetime, ...]:
+    """Return a log's stamp as the wall-clock times the journal can have for it, the one as at the capture last."""
+    # journalctl prints every entry in the zone in force at the capture, whose UTC offset the bug report's date line can
+    # state; where it does not, the later run's stands in for it with a ry-install stamp. An entry from before a
+    # daylight saving change keeps the offset of its day there, as the log does; after a change of zone, none does.
+    own, zone = when.replace(tzinfo=None), stated_zone(br.date_text)
+    there = when.astimezone(zone or (verify or when).tzinfo).replace(tzinfo=None)
+    if zone and abs(there - own) > ZONE_SPAN:
+        return (there,)
+    return (there, own) if verify and not zone and verify < when else (own, there)
 
 
-def clock_ahead(br: BugReport, start: Estimate | None) -> float:
-    """Return how many seconds a step forward the kernel-start estimate leaves out set the journal's clock ahead."""
-    # The estimate reads the clock after the journal's last step. A kernel message stamped before a step forward (the
-    # start of daylight saving time) implies an earlier start, as a log written then reads it; 0 without such a step.
-    if start is None:
-        return 0.0
-    floor = min((p[1] - dt.timedelta(seconds=p[0]) for p in kernel_pairs(br)), default=start[0])
-    return max((start[0] - dt.timedelta(seconds=start[1] + 1) - floor).total_seconds(), 0.0)
+def previous_stamps(br: BugReport) -> list[dt.datetime]:
+    """Return the previous boot's stamps since its clock last went back: those before ran ahead of its shutdown."""
+    entries = [e for e in br.journal if e.boot == "previous"]
+    back = clock_step(entries)
+    return [e.when for e in entries if e.no >= back]
 
 
-def ran_before_boot(start: Estimate | None, vj: VerifyLog, br: BugReport) -> float | None:
-    """Return how many seconds before the captured boot's kernel start ry-verify started; None when it did not."""
-    if not (start and vj.started) or clock_set_back(start, br.captured):
+def joined(spans: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Return spans in order, those that overlap or touch joined."""
+    out: list[tuple[float, float]] = []
+    for start, end in sorted(spans):
+        if out and start <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return out
+
+
+def within(spans: Sequence[tuple[float, float]], t: float) -> bool:
+    """Return whether t lies in one of the spans joined() gives."""
+    at = bisect.bisect(spans, t, key=lambda span: span[0]) - 1  # the last one to begin by then
+    return at >= 0 and t <= spans[at][1]
+
+
+def boot_clocks(br: BugReport, start: Estimate | None) -> Clocks:
+    """Return the clocks that the journal, the capture, and inxi's uptime show the captured boot on."""
+    step, stated, ends = kernel_step(br), uptime_start(br), previous_stamps(br)
+    stamps = [(e.no, e.when) for e in br.journal if e.boot == "current"]
+    if br.captured:
+        stamps.append((len(br.lines) + 1, br.captured))  # the boot's last stamp
+    if not br.dated or not (stamps or ends):
+        return Clocks()
+    if start and br.captured and (br.captured - start[0]).total_seconds() < -start[1] - 1:
+        start, step = None, len(br.lines) + 1  # the clock was set back before the capture, by how much no log tells
+    after = [when for no, when in stamps if no >= step]
+    zero, half = start or stated or (min(after or ends), math.inf)
+    if start is None and stated_zone(br.date_text) is None and not pairable(br):
+        half += 3600  # daylight saving time can have changed since, which neither a message nor the date line tells
+
+    def seconds(when: dt.datetime) -> float:
+        """Return a wall-clock time in seconds since zero."""
+        return (when - zero).total_seconds()
+
+    # on one clock, the kernel start follows the previous boot's end and no stamp of the boot, each cut to the second
+    lo, prior = -half - 1, max(map(seconds, ends), default=-math.inf)
+    hi = min([half + 1, *(seconds(when) + 1 for when in after)])
+    if prior <= hi:
+        lo = max(lo, prior)
+    elif not (start or stated):  # on two, these lie less than a day apart, as one set for the wrong zone does
+        lo = min(seconds(when) for _, when in stamps) - 86400
+
+    def reach(until: float, high: float, low: float | None = None) -> tuple[float, float, float]:
+        """Return a clock before a step as Clocks.early has it, by the bounds of its kernel start."""
+        if low is None:  # no further back than the clock ran, nor than the previous boot's last entry
+            low = max(high - until, prior if prior <= high else -math.inf)
+        return min(low, high) - 1, max(low, high) + 1, until
+
+    early: list[tuple[float, float, float]] = []
+    lags = False
+    if step:
+        turn, clocks = seconds(after[0]) - lo, by_clock([pair for pair in pairable(br) if pair[0] < step])
+        # the kernel start by the messages that kernel_step() drops where inxi's uptime contradicts it, and zero gives
+        implied = start_estimate([pair for _, pair in clocks[-1]]) if clocks and step > len(br.lines) else None
+        lags = bool(implied and stated and seconds(implied[0]) > stated[1] + implied[1] + 1) and not holds_boot(br)
+        above = [seconds(when) for no, when in stamps if no < step]
+        for k, pairs in enumerate(clocks or [[]]):  # without a message above the step, the boot's first entry bounds it
+            low, high = kernel_bounds([pair for _, pair in pairs])
+            until = clocks[k + 1][0][1][0] * (1 + DRIFT) if k + 1 < len(clocks) else turn  # the next's first message
+            early.append(reach(until, seconds(high) if high else above[0], seconds(low) if low else None))
+        # an entry above the step that none of these clocks can have stamped, nor the last one, shows another
+        found = joined((a, b + until) for a, b, until in ((lo, hi, turn), *early))
+        rest = [t for t in above if not within(found, t)]
+        early += [reach(turn, t) for t in rest[:1]]
+    sure = stated is not None and stated_zone(br.date_text) is not None
+    return Clocks(zero, start is not None, half, sure, (lo, hi), tuple(early), prior, lags)
+
+
+def read_stamp(br: BugReport, clocks: Clocks, when: dt.datetime, verify: dt.datetime | None = None) -> Reading:
+    """Return where a log's stamp lies, read on each clock and in each UTC offset that can have given it."""
+    stamps = [(stamp - clocks.zero).total_seconds() for stamp in wall_stamps(br, when, verify)]
+    late, (lo, hi), early = stamps[-1:] if clocks.sure else stamps, clocks.window, clocks.early
+    shift = stamps[0] - stamps[-1]
+    # a step that is, to a small one, the daylight saving change between the two
+    if any(abs(a + b - 2 * shift) < abs(shift) for a, b, _ in early):
+        late, stamps, ended = stamps[-1:], stamps[:1], clocks.prior - shift  # the previous boot's end by the last clock
+        lo = max(lo, ended) if ended <= hi else lo
+    elif clocks.timed and clocks.sure and (shift or not stamps[1:]):
+        # in another UTC offset than the capture's: the journal, which bounds the start in the offset of its day, can
+        # have had another then too, by an hour that hides in the ± of an estimate, so that ± alone bounds it
+        lo, hi = -clocks.half - 1, clocks.half + 1
+    # A clock before a step gave stamps in the boot up to that step. It gave some before the boot only if the boot
+    # before ran on it: past the first stamp known to follow the step, the previous boot's end has to show that.
+    inside = any(a < t < b + until for a, b, until in early for t in stamps)
+    outside = any(t < b and (t < until + lo or clocks.prior > hi) for _, b, until in early for t in stamps)
+    odd = clocks.odd and min(late) < clocks.prior + 86400  # two clocks lie less than a day apart
+    before, during = outside or odd or min(late) < hi, inside or max(late) > lo
+    sole, parted, how = not (inside or outside or odd), len(set(late)) > 1, ""
+    if min(late) < lo and max(late) > hi:
+        how = "in the bug report's UTC offset" if late[-1] > hi else "in its own UTC offset"
+    elif inside and max(late) < lo:
+        how = "as stamped before the journal's clock stepped forward"
+    elif min(late) > hi and (outside or odd):
+        how = "on the captured boot's clock" if odd else "as stamped after the journal's clock stepped back"
+    elif before and during:
+        how = "within the estimate's ±"
+    side = "" if before and during else "before" if before else "during"
+    since = late[0] if clocks.timed and sole and not parted else None
+    later = {t > clocks.prior for t in (stamps if early else late)}
+    past = side == "during" or (later.pop() if len(later) == 1 else None)
+    return Reading(side, since, sole, past, how, "its log's UTC offset" if parted else "a step of the journal's clock")
+
+
+def place_run(
+    br: BugReport,
+    clocks: Clocks,
+    run: tuple[dt.datetime | None, dt.datetime | None],
+    verify: dt.datetime | None = None,
+    *,
+    by_end: bool = False,
+) -> Placed:
+    """Return where a run lies against the captured boot, by both its stamps; by_end: its end is the one that counts."""
+    if not (whens := [when for when in run if when]):
+        return Placed()
+    first, last = (read_stamp(br, clocks, when, verify) for when in (whens[0], whens[-1]))
+    side, back = first.side or last.side, whens[-1] < whens[0]
+    # No run outlives its boot, so one stamp places both. Two that lie on either side of the kernel start place neither,
+    # nor does an end before it once the clock was set back as the run went.
+    crossed = first.side == "before" and last.side == "during"
+    if crossed or (back and last.side == "before" and first.side != "before"):
+        side = ""
+    start, end, split, why = first.since, last.since, crossed or back, first.why
+    near = clocks.half + 1  # s; a time nearer to the estimate than this can lie on either side of the kernel start
+    # over a daylight saving change, only the date line can tell which of the run's two UTC offsets the journal has
+    shifted = whens[-1].utcoffset() != whens[0].utcoffset() and stated_zone(br.date_text) is None
+    if split or shifted:
+        start = end = None
+    elif start is not None:  # what follows a stamp of the last clock is of that clock too
+        end = start + (whens[-1] - whens[0]).total_seconds()
+        if not side or (start > -near if side == "before" else start < 0):
+            start, why = None, "the kernel start's ±"
+    if run[1] is None or (end is not None and abs(end) <= near):
+        end = None
+    sole = (last if by_end else first).sole and not split
+    walls, lo = sorted(wall_stamps(br, when, verify)[-1] for when in whens), clocks.window[0]
+    wall = next((w for w in walls if (w - clocks.zero).total_seconds() >= lo), walls[0])
+    at = (wall - clocks.zero).total_seconds()
+    key = row_key(wall, max(at, 0.0) if clocks.timed else None)
+    if side == "before" or (by_end and clocks.timed and at < lo):  # the boot before keeps the UTC offset of its day
+        key = row_key(min(wall_stamps(br, when)[0] for when in whens), before=True)
+    return Placed(side, start, end, sole, split, why, key)
+
+
+def install_first(clocks: Clocks, vj: VerifyLog, ij: InstallLog, verify_at: Placed, install_at: Placed) -> bool | None:
+    """Return whether ry-install ended before a ry-verify run of the captured boot started; None where that is open."""
+    if not (ij.ended and vj.started):
         return None
-    # As logged, and read on the clock before a step forward (clock_ahead()): placed before the boot only if both are.
-    early = before_start(start, vj.started.replace(tzinfo=None) + dt.timedelta(seconds=clock_ahead(br, start)))
-    return early if early > 0 else None
+    gap, sole = (vj.started - ij.ended).total_seconds(), verify_at.sole and install_at.sole
+    unsure = verify_at.split and not verify_at.side  # its own stamps leave open whether it is the captured boot's
+    if install_at.side == "before" and not (sole or unsure):
+        return True
+    if verify_at.split or install_at.split:  # by a step that need not show in the journal, so of any size
+        return None
+    # the UTC offsets order two stamps of one clock, and two of different clocks that lie further apart than those
+    known = (clocks.window, *clocks.early)
+    apart = max(clock[1] for clock in known) - min(clock[0] for clock in known)
+    if gap >= 0 and not ij.finished and install_at.side != "before":  # it can have gone on past its last record
+        return None
+    return gap >= 0 if sole or (abs(gap) > apart and not clocks.odd) else None
 
 
-def foreign_log(br: BugReport, vj: VerifyLog, cpu: str, start: Estimate | None) -> list[Foreign]:
+def foreign_log(
+    br: BugReport, vj: VerifyLog, cpu: str, placed: Placed, contradicted: Sequence[VerifyItem]
+) -> list[Foreign]:
     """Return why ry-verify's records say nothing of the captured boot, one Foreign per pairing check that differs."""
     out = []
     if machine := other_machine(vj, cpu):
@@ -2066,22 +2663,19 @@ def foreign_log(br: BugReport, vj: VerifyLog, cpu: str, start: Estimate | None) 
         words = f"another boot or machine (VJ {kernel[0]}: kernel {theirs}, not {ours})"
         fact = f"run on another kernel than the bug report's (VJ {kernel[0]}: {theirs})"
         out.append(Foreign(words, fact, kernel[0]))
-    if row := next(iter(cmdline_rows(br, vj)[1]), None):  # the first row the bug report's command line contradicts
+    if row := next(iter(contradicted), None):  # the first row the bug report's command line contradicts
         fact = f"run on another kernel command line than the bug report's (VJ {row.no})"
         out.append(Foreign(f"another boot or machine (VJ {row.no}: kernel command line)", fact, row.no))
-    if (early := ran_before_boot(start, vj, br)) is not None:
-        ago = duration_text(early)
-        fact = f"started {ago} before the kernel start of the boot the bug report captures"
-        out.append(Foreign(f"an earlier boot (started {ago} before this boot's kernel start)", fact, vj.header_no))
-    elif start is None and vj.started and (last := previous_end(br)) and vj.started.replace(tzinfo=None) <= last:
-        fact = "started before the previous boot's last journal entry, so before the boot the bug report captures"
-        out.append(Foreign("an earlier boot (started before the previous boot ended)", fact, vj.header_no))
+    if placed.side == "before":
+        fact = f"started {placed.lead} the kernel start of the boot the bug report captures"
+        out.append(Foreign(f"an earlier boot (started {placed.lead} this boot's kernel start)", fact, vj.start_no))
     return out
 
 
 PAIRING = "verify-pairing"  # the key of the finding a foreign ry-verify log makes
 UNFINISHED = "verify-unfinished"  # the key of the finding a ry-verify run that did not finish makes
-LOG_ANCHOR = "sec-8"  # where the register links either: Section 8, which opens with the sentence on the log
+UNLOGGED = "verify-unlogged"  # the key of the finding a ry-verify log that lacks records of its run makes
+LOG_ANCHOR = "sec-8"  # where the register links each: Section 8, which opens with the sentence on the log
 
 
 def pairing_finding(vj: VerifyLog, foreign: Sequence[Foreign]) -> Finding:
@@ -2114,6 +2708,17 @@ def unfinished_finding(vj: VerifyLog) -> Finding | None:
     return f
 
 
+def unlogged_finding(vj: VerifyLog) -> Finding | None:
+    """Return the finding of a ry-verify log that lacks records of its run (unlogged), as severe as theirs, or None."""
+    if not (lost := vj.unlogged):
+        return None
+    line, severity = vj.footer_no or vj.last_no, "MED" if "FAIL" in lost else "LOW"
+    f = Finding(UNLOGGED, f"ry-verify log lacks {lost} the run counted", "ry-verify", severity, "", "")
+    f.matches = [Match("verify", line, quote(text_lines(vj.raw)[line - 1]))]
+    f.anchor = LOG_ANCHOR
+    return f
+
+
 def duration_text(seconds: float) -> str:
     """Return a duration in the largest unit that holds two of it: 45 s, 12 min, 3 h, or 2 d."""
     units = ((86400, "d"), (3600, "h"), (60, "min"), (1, "s"))
@@ -2128,20 +2733,44 @@ INSTALL_PAIRING = "install-pairing"  # the key of the finding a ry-install log o
 INSTALL_PAIR = "install-pair"  # the key of the finding a ry-install log that does not pair with ry-verify's makes
 INSTALL_UNFINISHED = "install-unfinished"  # the key of the finding a ry-install run that did not finish makes
 INSTALL_CRITICAL = "install-boot-critical"  # the key of the finding a boot-critical ry-install failure makes
+# The finding a status's records make without a whole run summary, by the results of the rows they can stand for
+INSTALL_RECORDS = {"FAIL": "install-FAIL-records", "WARN": "install-WARN-records", "DEFER": "install-WARN-records"}
 # ry-install's _RY_BOOT_CRITICAL_DSTS: an --install-file rerun reruns their boot cascade even with the bytes unchanged
 BOOT_CASCADE = ("/boot/loader/loader.conf", "/etc/kernel/cmdline", "/etc/sdboot-manage.conf", "/etc/mkinitcpio.conf")
-# The files ry-install's pending-apply list keeps while their live-apply is owed (_pending_apply_save), by name
-OWED_APPLY = ("/99-cachyos-resolved.conf", "/99-cachyos-nm.conf", "/10-environment.conf", "/51-ry-bluez-roles.conf")
 OWED_RERUN = (7, 311, 0)  # from this ry-install on, an --install-file rerun in the same boot retries what it owes
-# What that retry leaves as it was: a NetworkManager restart it defers again over Wi-Fi, and one skipped for an absent
-# NetworkManager, which the pending-apply list drops
-RETRY_KEEPS = ("restart deferred", "NetworkManager not installed")
+# The files whose live-apply ry-install's pending-apply list keeps while it is owed (_pending_apply_save), by name,
+# under the version that lists them first
+OWED_APPLY = {
+    OWED_RERUN: ("/99-cachyos-resolved.conf", "/99-cachyos-nm.conf", "/10-environment.conf", "/51-ry-bluez-roles.conf"),
+    (7, 312, 0): (
+        "/NetworkManager-dispatcher.service.d/logging.conf", "/iw-regdomain", "/bluetooth/main.conf", "/nftables.conf",
+        "/cpupower-service.conf", "/95-ry-overrides.conf", "/99-ry-perf.rules",
+    ),
+}  # fmt: skip
+RETRY_KEEPS = "restart deferred"  # what that retry leaves as it was: a NetworkManager restart, over Wi-Fi once more
 OWED_UNSAVED = "PENDING_APPLY_SAVE_FAIL"  # ry-install's event for a pending-apply list it could not write: none owed
+OWED_DROPPED = "PENDING_APPLY_DROPPED"  # its event for a file it strikes from the list: applied, or nothing to restart
+NOT_AT_BOOT = "not applied at boot"  # how a record says that no boot applies a file: the unit that reads it is off
 # A ry-install post-hook record that leaves its change to the next boot or login; not "live until reboot only"
 LEFT_TO_BOOT = re.compile(r"\bnext (?:boot|login)\b|\bdeferred\b|\breboot, or\b")
+# The same of a full install: the row, or without a run summary the record, of a restart it could not make or see the
+# end of; not of an absent drop-in, which a rerun deploys again, nor of a unit that is not enabled
+LEFT_RESTART = re.compile(
+    rf"WARN: (?!.*\b(?:drop-in absent|unit not enabled|{NOT_AT_BOOT})\b).*"
+    r"(?:\b(?:restart (?:failed|did not finish)|applies (?:at )?next boot)|(?<!reload) — not finished in)\b"
+)
+# One of a unit that is not enabled, which neither a rerun nor the next boot restarts; a deferred one stays owed
+UNIT_OFF = re.compile(rf"WARN: (?!.*\b(?:drop-in absent|deferred)\b).*\b(?:unit not enabled|{NOT_AT_BOOT})\b")
+# The evidence of PowerDevil's row when a user daemon-reload that failed, did not finish, or never ran, whose own row
+# or record (USER_RELOAD) reads WARN, kept a changed environment.d from it
+RELOAD_SKIPPED = re.compile(r"(?:user daemon-)?reload (?:failed|not finished|not run)\b")
+USER_RELOAD = re.compile(r"WARN: (?:Finalize: )?systemctl --user (?:daemon-)?reload\b")
+HOOK_ENDED = "=== INSTALL-FILE END ==="  # the marker an --install-file run logs past its post-hook, if any ran
+HOOK_SKIPPED = "POST_HOOK_SKIP_UNCHANGED"  # ry-install's event for the post-hook of a file it found unchanged
+MODULES_GONE = "NFT_PREVALIDATE_ENV_FAIL"  # ry-install's event for an nft -c that fails until the upgraded kernel runs
 INSTALL_ANCHOR = "sec-9"  # where the register links a ry-install finding that is no run-summary row or record count
 ROW_SEVERITY = {"FAIL": "MED", "WARN": "LOW", "DEFER": "LOW"}  # a row's finding; a DEFER the boot applied is INFO
-DEFER_MEANING = {  # by install_order(): what a DEFER row means for the captured boot
+DEFER_MEANING = {  # by Model.install_order: what a DEFER row means for the captured boot
     "before": "ry-install deferred the step to the next boot; the captured boot started after the install ended, so "
     "the step applied there.",
     "during": "ry-install deferred the step to the next boot, and the captured boot started before the install "
@@ -2149,30 +2778,6 @@ DEFER_MEANING = {  # by install_order(): what a DEFER row means for the captured
     "": "ry-install deferred the step to the next boot; the logs do not tell whether the captured boot started "
     "after the install ended.",
 }
-
-
-def install_ends(ended: dt.datetime, verify: dt.datetime | None, ahead: float = 0.0) -> list[dt.datetime]:
-    """Return a run's end as wall-clock times, earliest first: in its own UTC offset, ry-verify's, and ahead s later."""
-    # ahead: a step forward the kernel-start estimate leaves out (clock_ahead()), which may have come after the end
-    own, theirs = ended.replace(tzinfo=None), ended.astimezone((verify or ended).tzinfo).replace(tzinfo=None)
-    return sorted({own, theirs, own + dt.timedelta(seconds=ahead)})
-
-
-def install_order(start: Estimate | None, ij: InstallLog, br: BugReport, verify: dt.datetime | None) -> str:
-    """Return whether ry-install ended "before" the captured boot's kernel start or "during" that boot; "" unknown."""
-    if (ended := ij.ended) is None:
-        return ""
-    # Across a daylight saving change the journal reads ry-install's UTC offset or ry-verify's, and a step forward the
-    # estimate leaves out may follow the run: it is placed only where its end, in every reading, falls on one side.
-    ends, captured = install_ends(ended, verify, clock_ahead(br, start)), br.captured
-    if start is None and (last := previous_end(br)) and ends[-1] <= last:  # the previous boot outlasted the run
-        return "before"
-    # Else without a kernel start only a run that outlasted the capture is placed; a capture clock set back places none.
-    if start is None or clock_set_back(start, captured):
-        return "during" if start is None and captured and ends[0] > captured else ""
-    if before_start(start, ends[-1]) > 0:
-        return "before"
-    return "during" if (ends[0] - start[0]).total_seconds() > start[1] + 1 else ""
 
 
 def install_root(br: BugReport, vj: VerifyLog, *, foreign_verify: bool) -> tuple[str, str]:
@@ -2196,14 +2801,14 @@ def install_foreign(br: BugReport, vj: VerifyLog, ij: InstallLog, cpu: str, *, f
     return out
 
 
-def install_pair(vj: VerifyLog, ij: InstallLog, *, foreign_verify: bool) -> list[tuple[str, int]]:
+def install_pair(vj: VerifyLog, ij: InstallLog, *, first: bool | None) -> list[tuple[str, int]]:
     """Return how the ry-install log fails to pair with ry-verify's, each reason with the IJ line that shows it."""
     out = []
     for key in ("version", "profile"):
         ours, theirs = ij.header.get(key), vj.header.get(key)
         if ours is not None and theirs is not None and str(ours) != str(theirs):
             out.append((f"ry-install {key} {ij.meta(key)}, ry-verify {vj.meta(key)}", ij.header_no))
-    if not foreign_verify and (ended := ij.ended) and (begun := vj.started) and ended > begun:
+    if first is False:
         out.append(("ry-verify started before ry-install ended", ij.footer_no or ij.last_no))
     return out
 
@@ -2227,26 +2832,34 @@ def install_findings(
         return [make(INSTALL_PAIRING, title, "LOW", [r.line for r in foreign])]
     out: list[Finding] = []
     keys: Counter[str] = Counter()  # a check named twice gets a numbered key, so --compare keeps them apart
-    for row in (r for r in ij.rows if r.result in ROW_SEVERITY):
+    rows = [] if ij.rows_cut else ij.rows
+    for row in (r for r in rows if r.result in ROW_SEVERITY):
         severity = "INFO" if row.result == "DEFER" and order == "before" else ROW_SEVERITY[row.result]
-        key = f"install-{row.result}-{re.sub(r'[^a-z0-9]+', '-', sanitize(row.check).lower()).strip('-') or 'step'}"
+        check = sanitized_head(row.check, 60)
+        key = f"install-{row.result}-{re.sub(r'[^a-z0-9]+', '-', check.lower()).strip('-') or 'step'}"
         keys[key] += 1
-        title = f"ry-install {row.result}: {clip(sanitize(row.check), 60)}"
+        title = f"ry-install {row.result}: {clip(check, 60)}"
         f = make(f"{key}-{keys[key]}" if keys[key] > 1 else key, title, severity, [row.no], f"ryi-{row.no}")
         f.matches[0].text = quote(f"{row.result}: {row.check} — {row.evidence}")
         f.explanation = DEFER_MEANING[order] if row.result == "DEFER" else ""
         out.append(f)
     state, why = ij.status
     stops = [i.no for i in ij.items if i.status == "ERR" and "DO NOT REBOOT" in i.text]
-    if not ij.rows:  # no run summary (--install-file): a finding per status it counted, citing that status's records
+    if not rows:  # no whole run summary (--install-file): a finding per status counted, citing that status's records
         counts, mismatch = ij.counts, hardware_mismatch(ij)
         aside = mismatch if mismatch and mismatch.counted == "WARN" else None  # the override's; a refusal fails
         counts["WARN"] -= aside is not None  # ry-install counts it; like ry-verify's, it makes no finding
+        counts["FAIL"] = counts["FAIL"] or int(state in ("FAIL", "PREFLIGHT"))  # a failing exit is a finding too
         for status in (s for s in ("FAIL", "WARN") if counts[s] > 0):
             records = [i for i in ij.items if i.counted == status and i.no not in stops and i is not aside]
-            cited = [i.no for i in records] or [ij.footer_no]
-            title = f"ry-install {status} {'record' if (len(records) or counts[status]) == 1 else 'records'}"
-            out.append(make(f"install-{status}-records", title, ROW_SEVERITY[status], cited, "sub-9.2"))
+            lost = counts[status] - len(records)  # each counted one logs a record: the footer stands for those lost
+            cited = [*(i.no for i in records), *([ij.footer_no] if lost > 0 else [])]
+            title = f"ry-install {status} {'record' if max(len(records), counts[status]) == 1 else 'records'}"
+            f = make(INSTALL_RECORDS[status], title, ROW_SEVERITY[status], cited, "sub-9.2")
+            if lost > 0:
+                lacks = plural(lost, f"{status} record") if ij.counts[status] else "a FAIL record"  # a failing exit's
+                f.matches[-1].text = f"the log lacks {lacks}; its footer states {why}, {ij.counts[status]:,} {status}"
+            out.append(f)
     if state == "FAIL-BOOT-CRITICAL" or stops:  # an interrupted run can log DO NOT REBOOT too, with no such verdict
         what = "reported a boot-critical failure" if state == "FAIL-BOOT-CRITICAL" else "said DO NOT REBOOT"
         out.append(make(INSTALL_CRITICAL, f"ry-install {what}", "HIGH", stops or [ij.footer_no or ij.last_no]))
@@ -2270,7 +2883,7 @@ MILESTONES = (
     ("Switching root", r"systemd\[1\]: Switching root"),
     ("Root mounted", (r"EXT4-fs \([^)]+\): mounted filesystem|XFS \([^)]+\): Ending (?:clean mount|recovery)"
                       r"|BTRFS info .*: (?:first mount|enabling ssd)|F2FS-fs \([^)]+\): Mounted")),
-    ("Wi-Fi associated", r"\bwl\w+: associated"),
+    ("Wi-Fi associated", rf"^{NETDEV}: associated$"),
 )  # fmt: skip
 
 
@@ -2280,8 +2893,9 @@ SYSTEMD_BANNER = re.compile(r"systemd\[1\]: systemd \S+ running in system mode")
 def switch_stop(br: BugReport) -> list[DmesgEntry]:
     """Return the stop of the initrd's journald, when systemd starts again after it: the root switch as dmesg has it."""
     for k, e in enumerate(br.dmesg):
-        if (hit := JOURNALD_LINE.match(e.text, 0, SCAN_LIMIT)) and hit[2]:
-            return [e] if any(SYSTEMD_BANNER.match(later.text, 0, SCAN_LIMIT) for later in br.dmesg[k + 1 :]) else []
+        if (hit := JOURNALD_LINE.match(with_login(e.text[:SCAN_LIMIT]))) and hit[2]:
+            later = (with_login(x.text[:SCAN_LIMIT]) for x in br.dmesg[k + 1 :])
+            return [e] if any(SYSTEMD_BANNER.match(text) for text in later) else []
     return []
 
 
@@ -2295,8 +2909,8 @@ def holds_boot(br: BugReport) -> bool:
 
 
 def boot_unread(m: Model) -> list[str]:
-    """Return the BOOT_ONLY classes no finding shows when dmesg no longer holds the boot: none of them was checked."""
-    seen = {f.key for f in m.findings}
+    """Return the BOOT_ONLY classes dmesg shows no line of when it has lost the boot, and with it, perhaps, theirs."""
+    seen = {f.key for f in m.findings if f.count("dmesg")}
     return [] if holds_boot(m.br) else [k for k in BOOT_ONLY if k not in seen]
 
 
@@ -2307,7 +2921,7 @@ def timeline(br: BugReport) -> tuple[dict[str, float], tuple[float, float] | Non
         return marks, None
     root = root_uuid(br)
     for name, pattern in MILESTONES:
-        hits = [e for e in br.dmesg if re.search(pattern, e.text[:SCAN_LIMIT])]
+        hits = [e for e in br.dmesg if re.search(pattern, with_login(e.text[:SCAN_LIMIT]))]
         if name == "Switching root" and not hits:
             hits = switch_stop(br)
         if name == "Root mounted":
@@ -2317,7 +2931,7 @@ def timeline(br: BugReport) -> tuple[dict[str, float], tuple[float, float] | Non
         if hits:
             marks[name] = hits[0].t
     limit = marks.get("Root mounted", marks.get("Switching root", 0.0))
-    times = [e.t for e in br.dmesg if e.t <= limit]
+    times = sorted(e.t for e in br.dmesg if e.t <= limit)
     best = max(((b - a, a, b) for a, b in itertools.pairwise(times)), default=None)
     quiet = (best[1], best[2]) if best and best[0] >= QUIET_MIN else None
     return marks, quiet
@@ -2325,17 +2939,63 @@ def timeline(br: BugReport) -> tuple[dict[str, float], tuple[float, float] | Non
 
 # A journald instance's line in dmesg, by PID; group 2 marks the signal that stops it.
 JOURNALD_LINE = re.compile(r"systemd-journald\[(\d+)\]: (Received SIG(?:TERM|INT)\b)?")
-SUSPEND_LINE = re.compile(r"PM: suspend entry")  # dmesg time stops while the system sleeps
+# The kernel's line as the system goes to sleep: group 1 is set for a hibernation, group 2 names a suspend's mode.
+SLEEP_LINE = re.compile(r"PM: (?:suspend|(?:hibernation: )?(hibernation)) entry(?: \((\w+)\))?")
+SLEEP_EXIT = re.compile(r"PM: (?:suspend|(?:hibernation: )?(hibernation)) exit")
+SLEEP_FAILED = re.compile(  # the lines between the two by which the kernel says that it did not sleep
+    r"PM: (?:hibernation: )?(?:Some (?:system )?devices failed to |(?:late|noirq) suspend of devices failed"
+    r"|Error -?\d+ creating image|Wakeup event detected during hibernation|Cannot find swap device"
+    r"|Cannot get swap writer|Not enough free swap|Image saving failed)|Freezing [\w ]{1,60} (?:failed|aborted) after "
+)
+# While no clock steps, the journal's and dmesg's still part: dmesg's is the CPU's own, which no time server corrects.
+SLEW = 0.4  # s; systemd-timesyncd slews an offset below this and steps the clock by a larger one (NTP_MAX_ADJUST)
+DRIFT = 1e-4  # s per s of dmesg time, 8.6 s a day: the drift a comment in systemd's journald gives as observed
+SLEW_FREE = 5.0  # s of dmesg time; a message further from the first one can have seen the clock slewed
 
 
-def journald_spans(br: BugReport) -> list[tuple[float, float]]:
-    """Return when a journald read kmsg, by dmesg time: each instance from its first line to the signal that ends it."""
-    spans: dict[str, tuple[float, float]] = {}
+class Sleep(NamedTuple):
+    """One sleep of the system in dmesg: the line and time of its entry, its kind, and whether dmesg time stopped."""
+
+    no: int
+    t: float
+    kind: str  # "suspend", "hibernation", or "" for a suspend whose mode dmesg has lost: it can have stopped that time
+    stops: bool
+
+
+def only_idles(br: BugReport) -> bool:
+    """Return whether inxi lists s2idle as the one mode a suspend can have here, so that none stops dmesg's clock."""
+    return re.search(r"\bsuspend: s2idle\b(?! avail:)", inxi_blocks(br).get("Info", "")) is not None
+
+
+def sleeps(br: BugReport) -> list[Sleep]:
+    """Return the sleeps dmesg logs, in log order, without those the kernel gave up."""
+    out: list[Sleep] = []
+    pending = not holds_boot(br)  # past an entry line, before its exit: dmesg can have lost one before its first line
     for e in br.dmesg:
-        if hit := JOURNALD_LINE.match(e.text):
+        text = with_login(e.text)
+        if hit := SLEEP_LINE.match(text):
+            # x86 restores dmesg's clock after deep sleep (S3) and hibernation as it was; s2idle does not stop it
+            out.append(Sleep(e.no, e.t, hit[1] or "suspend", bool(hit[1]) or hit[2] == "deep"))
+            pending = True
+        elif pending and (hit := SLEEP_EXIT.match(text)):
+            if not out and (hit[1] or not only_idles(br)):  # the entry line, which names a suspend's mode, is lost
+                out.append(Sleep(br.dmesg[0].no, br.dmesg[0].t, hit[1] or "", stops=True))
+            pending = False
+        elif pending and SLEEP_FAILED.match(text):
+            del out[-1:]
+            pending = False
+    return out
+
+
+def journald_spans(br: BugReport) -> list[tuple[float, float]] | None:
+    """Return when a journald read kmsg, by dmesg time, overlaps joined and in order; None when dmesg names none."""
+    spans: dict[str, tuple[float, float]] = {}  # each instance from its first line to the signal that ends it
+    for e in br.dmesg:
+        if hit := JOURNALD_LINE.match(with_login(e.text[:SCAN_LIMIT])):
             start, end = spans.get(hit[1], (e.t, math.inf))
             spans[hit[1]] = (start, min(end, e.t) if hit[2] else end)
-    return list(spans.values())
+    # a line out of time order can end one early
+    return joined(s for s in spans.values() if s[0] <= s[1]) if spans else None
 
 
 def clock_step(entries: Sequence[JournalEntry]) -> int:
@@ -2345,48 +3005,105 @@ def clock_step(entries: Sequence[JournalEntry]) -> int:
     return max((b.no for a, b in itertools.pairwise(entries) if (a.when - b.when).total_seconds() > 60), default=0)
 
 
-def pairable(br: BugReport) -> list[tuple[int, tuple[float, dt.datetime, bool]]]:
-    """Return the kernel messages logged once in dmesg and the current journal before the first suspend, by line."""
-    kernel = [e for e in br.journal if e.boot == "current" and e.ident == "kernel"]
+Pair = tuple[int, tuple[float, dt.datetime, bool]]  # a kernel message in both logs, by its journal line: pairable()
+
+
+def pairable(br: BugReport) -> list[Pair]:
+    """Return the kernel messages logged once in dmesg and the current journal before the first sleep, by line."""
+    kernel = [e for e in br.journal if e.boot == "current" and e.from_kernel]
     in_dmesg, in_journal = Counter(e.text for e in br.dmesg), Counter(e.text for e in kernel)
-    offsets = {e.text: e.t for e in br.dmesg if in_dmesg[e.text] == 1}
+    # Pairs stop at the first sleep's entry. Where dmesg has lost that line and an exit comes first, they begin past it,
+    # or there are none if that sleep can have stopped dmesg's clock.
+    begin, end, lone = 0.0, math.inf, None
+    for e in br.dmesg:
+        if SLEEP_LINE.match(text := with_login(e.text)):
+            end = e.no
+            break
+        if hit := SLEEP_EXIT.match(text):
+            begin, lone = e.no, hit
+    if lone and (lone[1] or not only_idles(br)):
+        begin = math.inf
+    offsets = {e.text: e.t for e in br.dmesg if in_dmesg[e.text] == 1 and begin < e.no < end}
     reading = journald_spans(br)
-    sleeps = next((e.t for e in br.dmesg if SUSPEND_LINE.match(e.text)), None)  # pairs stop at the first suspend
     pairs = []
     for e in kernel:
         t = offsets.get(e.text)
-        if in_journal[e.text] != 1 or t is None or (sleeps is not None and t >= sleeps):
+        if in_journal[e.text] != 1 or t is None:
             continue
-        pairs.append((e.no, (t, e.when, not reading or any(a <= t <= b for a, b in reading))))
+        pairs.append((e.no, (t, e.when, reading is None or within(reading, t))))
     return pairs
+
+
+def inxi_uptime(br: BugReport) -> int | None:
+    """Return the uptime inxi states, in seconds, sleeps included; None without one."""
+    found = re.search(r"\b[Uu]ptime:\s*((?:\d{1,6}[dhms]\b\s*)+)", inxi_blocks(br).get("Info", ""))
+    size = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+    return sum(int(n) * size[unit] for n, unit in re.findall(r"(\d+)([dhms])", found[1])) if found else None
+
+
+def uptime_start(br: BugReport) -> Estimate | None:
+    """Return the kernel start by the clock at the capture, its time less inxi's uptime; None with either unread."""
+    if br.captured is None or (stated := inxi_uptime(br)) is None:
+        return None
+    lasted = min(stated, (br.captured - dt.datetime.min).total_seconds())
+    # inxi runs up to a minute after the date line's date(1), and uptime(1), which it prints, cuts the last minute off
+    return br.captured - dt.timedelta(seconds=lasted), 60.0
+
+
+def by_clock(pairs: Sequence[Pair]) -> list[list[Pair]]:
+    """Return paired messages by the clock that stamped them, a list for each, in log order."""
+    # A step that no two entries show (forward, back by a minute or less, or back while nothing was logged) moves
+    # the start the paired messages imply: a message whose bounds lie further from those of the messages since the
+    # last step than a slew and the drift between them explain marks another.
+    clocks: list[list[Pair]] = []
+    lo, hi = dt.datetime.min, dt.datetime.max
+    for no, (t, when, below) in pairs:
+        late, early = (when - dt.timedelta(seconds=t * rate) for rate in (1 - DRIFT, 1 + DRIFT))
+        stepped = late + dt.timedelta(seconds=1 + SLEW) < lo or (below and early - dt.timedelta(seconds=SLEW) > hi)
+        if stepped or not clocks:
+            clocks.append([])
+            lo, hi = dt.datetime.min, dt.datetime.max
+        clocks[-1].append((no, (t, when, below)))
+        lo, hi = max(lo, late) if below else lo, min(hi, early + dt.timedelta(seconds=1))
+    return clocks
 
 
 def kernel_step(br: BugReport) -> int:
     """Return the line of the first current-journal entry known to follow its clock's last step; 0 for none."""
-    first, lo, hi = clock_step([e for e in br.journal if e.boot == "current"]), dt.datetime.min, dt.datetime.max
-    # A step that no two entries show (forward, back by a minute or less, or back while nothing was logged) moves
-    # the start the paired messages imply: a message whose bounds share no time with those of the messages since the
-    # last step marks another.
-    for no, (t, when, below) in pairable(br):
-        if no < first:
-            continue
-        start = when - dt.timedelta(seconds=t)
-        if start + dt.timedelta(seconds=1) < lo or (below and start > hi):
-            first, lo, hi = no, dt.datetime.min, dt.datetime.max
-        lo, hi = max(lo, start) if below else lo, min(hi, start + dt.timedelta(seconds=1))
+    current = [e for e in br.journal if e.boot == "current"]
+    first = clock_step(current)
+    clocks = by_clock([pair for pair in pairable(br) if pair[0] >= first])
+    kept = clocks[-1] if clocks else []
+    if clocks[1:]:
+        first = kept[0][0]
+    # inxi's uptime shows one that no message follows: no entry is known to follow it either, so it counts as past them.
+    # A sleep that stopped dmesg's clock, and that dmesg has lost, looks the same: Clocks.lags.
+    past, stated, start = len(br.lines) + 1, uptime_start(br), start_estimate([pair for _, pair in kept])
+    if start and stated and abs((start[0] - stated[0]).total_seconds()) > stated[1] + start[1] + 1:
+        return past
+    # No entry precedes its kernel start: one stamped before that is followed by a step forward, where it stands above
+    # the messages that date the start, and follows a step back, where it stands below them.
+    if known := start or stated:
+        top, end = (kept[0][0], kept[-1][0]) if start else (past, past)
+        slack = known[1] + 1 + SLEW
+        since = {e.no: (e.when - known[0]).total_seconds() for e in current if e.no >= first}
+        early = [no for no, t in since.items() if t < -slack]
+        if above := [no for no in early if no < top]:
+            # The clock before that step lags by at least as much. It can have stamped later entries past the start, but
+            # none that so much more would put past the next one known to follow the step.
+            lag, until = -since[above[-1]] - slack, since.get(top, inxi_uptime(br) or 0)
+            for no in reversed([no for no in since if above[-1] < no < top]):
+                if since[no] + lag > until + slack:
+                    top, until = no, since[no]
+            return top
+        # The end of daylight saving time while nothing was logged: by the start the messages give, the boot before
+        # ended up to an hour after it, and the entries above them came past that hour.
+        held, hour = [t for no, t in since.items() if no < top], ZONE_SPAN.total_seconds()
+        ended = max(((when - known[0]).total_seconds() for when in previous_stamps(br)), default=0.0)
+        if start and not first and held and min(held) >= hour - slack and slack < ended <= hour + slack:
+            return top
+        first = next((no for no in early if no > end), first)
     return first
-
-
-def kernel_pairs(br: BugReport) -> list[tuple[float, dt.datetime, bool]]:
-    """Return the kernel messages logged once in dmesg and the current journal, after its clock last went back."""
-    stepped = clock_step([e for e in br.journal if e.boot == "current"])
-    return [pair for no, pair in pairable(br) if no >= stepped]
-
-
-def stepped_pairs(br: BugReport) -> list[tuple[float, dt.datetime, bool]]:
-    """Return the kernel messages logged once in dmesg and the current journal, after its clock last stepped."""
-    stepped = kernel_step(br)
-    return [pair for no, pair in pairable(br) if no >= stepped]
 
 
 def kernel_bounds(pairs: Sequence[tuple[float, dt.datetime, bool]]) -> tuple[dt.datetime | None, dt.datetime | None]:
@@ -2397,13 +3114,22 @@ def kernel_bounds(pairs: Sequence[tuple[float, dt.datetime, bool]]) -> tuple[dt.
     return lo, hi
 
 
-def kernel_start(br: BugReport) -> Estimate | None:
-    """Estimate the wall-clock kernel start from kernel messages found once in dmesg and once in the journal."""
-    lo, hi = kernel_bounds(stepped_pairs(br))
-    if lo is None or hi is None or hi < lo:
+def start_estimate(pairs: Sequence[tuple[float, dt.datetime, bool]]) -> Estimate | None:
+    """Return the kernel start that pairs without a step between share: their window's middle and half its width."""
+    # Those near the first one that bounds the start from below hold it, as a later one can have seen the clock slewed.
+    first = next((t for t, _, below in pairs if below), 0.0)
+    lo, hi = kernel_bounds([pair for pair in pairs if abs(pair[0] - first) <= SLEW_FREE])
+    if lo is None or hi is None:
         return None
+    parted = DRIFT * first + (SLEW if hi < lo else 0.0)  # near ones that contradict each other saw the slew after all
     half = (hi - lo).total_seconds() / 2
-    return lo + dt.timedelta(seconds=half), half
+    return lo + dt.timedelta(seconds=half), half + parted
+
+
+def kernel_start(br: BugReport) -> Estimate | None:
+    """Estimate the wall-clock kernel start from the messages both logs hold once, after the journal's clock stepped."""
+    stepped = kernel_step(br)
+    return start_estimate([pair for no, pair in pairable(br) if no >= stepped])
 
 
 def verify_sections(vj: VerifyLog) -> list[tuple[str, str, dict[str, int]]]:
@@ -2420,8 +3146,10 @@ def verify_sections(vj: VerifyLog) -> list[tuple[str, str, dict[str, int]]]:
 CELSIUS = "\u00a0°C"  # an inxi temperature's unit, bound to its number by a no-break space
 # One pass per line: atomic groups try a key only where a line first names it, and no value opens or ends with spaces.
 INXI_FACTS = (  # (key, inxi block, pattern, template); patterns run on the block's logical lines joined by newlines
-    ("machine", "Machine",
-     r"^(?>.*?System:)\s*+(?>(.+?)(?<!\s)\s+product:)\s*+(.+?)(?<!\s)\s+(?:v:|serial:)", "{0} {1}"),
+    (  # inxi leaves System out where the board names the same machine, as on the GTR9 Pro: "Mobo: AZW model: GTR Pro"
+        "machine", "Machine",
+        (r"^(?>.*?\b(?:System|Mobo):)\s*+(?>(.+?)(?<!\s)\s+(?:product|model):)"
+         r"\s*+(.+?)(?<!\s)\s+(?:v:|serial:)"), "{0} {1}"),
     (  # inxi 3.3.40 prints "Firmware: UEFI vendor: … v: … date: …", older releases "UEFI: … v: … date: …"
         "firmware", "Machine",
         (r"^(?>.*?\b(UEFI-\[Legacy\]|UEFI|BIOS)(?:\s+vendor)?:)"
@@ -2438,7 +3166,8 @@ INXI_FACTS = (  # (key, inxi block, pattern, template); patterns run on the bloc
     ("temperatures", "Sensors", r"System Temperatures:\s*(.+)$", "{0}"),
     ("fans", "Sensors", r"Fan Speeds \(rpm\):\s*(.+)$", "{0}"),
     ("drive", "Drive-1",
-     r"ID-1:\s*/dev/(\w+)\s.*?model:\s*+(.+?)(?<!\s)(?=\s+(?:drive vendor|drive model|family|size):|\s*$)", "{0} {1}"),
+     rf"ID-1:\s*/{DEV}/(\w+)\s.*?model:\s*+(.+?)(?<!\s)(?=\s+(?:drive vendor|drive model|family|size):|\s*$)",
+     "{0} {1}"),
     ("smart", "Drive-1", r"health:\s*(\w+)", "{0}"),
     ("drive-temp", "Drive-1", r"\btemp:\s*([\d.]+) C\b", "{0}" + CELSIUS),
     ("written", "Drive-1", r"written(?:-units)?:\s*(?:[\d,]+\s+\[)?([\d.]+ \w+)", "{0} written"),  # NVMe: units [size]
@@ -2449,7 +3178,7 @@ def inxi_blocks(br: BugReport) -> dict[str, str]:
     """Return inxi's top-level blocks (System, CPU, …) and its first drive (Drive-1) as newline-joined logical lines."""
     blocks: dict[str, list[str]] = {}
     name = ""
-    for _, line in br.inxi:
+    for line in (with_login(text) for _, text in br.inxi):
         if re.match(r"^[A-Z][A-Za-z]+:\s*$", line):
             name = line.strip(": ")
             blocks.setdefault(name, [])
@@ -2467,10 +3196,13 @@ def inxi_facts(br: BugReport) -> dict[str, str]:
     facts = {}
     for key, block, pattern, template in INXI_FACTS:
         if m := re.search(pattern, blocks.get(block, ""), re.MULTILINE):
-            text = mask(template.format(*(g or "?" for g in m.groups())), fact=True).replace(", ? available", "")
+            text = template.format(*(g or "?" for g in m.groups())).replace(", ? available", "")
             if key == "firmware":
                 text = re.sub(r"\((\d{2})/(\d{2})/(\d{4})\)$", r"(\3-\1-\2)", text)  # inxi prints DMI's MM/DD/YYYY
-            facts[key] = re.sub(r"\s+N/A\b", "", text) if key in ("machine", "drive") else text
+            # without the parts inxi does not state: N/A, with a sensor's label before it or parentheses around it
+            text = re.sub(r"(?:^|\s+)(?:[a-z][\w-]*: )?\(?N/A\b\)?", "", text).strip(" :")
+            if text:
+                facts[key] = mask(as_logged(text), fact=True)
     if vuln := vulnerability_counts(blocks.get("CPU", "")):
         facts["vulnerabilities"] = vuln
     return facts
@@ -2487,7 +3219,8 @@ def vulnerability_counts(cpu_block: str) -> str:
         # inxi drops the first "Mitigation: ", so "KVM: Mitigation: VMX disabled" reads "KVM: VMX disabled"
         kvm, text = value.startswith("KVM: "), value.removeprefix("KVM: ")
         if kind == "mitigation" or text.startswith("Mitigation") or (kvm and not text.startswith("Vulnerable")):
-            weak = re.findall(r"(?<![\w-])([\w-]+):? [Vv]ulnerable\b", text)  # BHI: Vulnerable, SMT vulnerable
+            weak = re.findall(r"(?<![\w-])([\w-]*\w):? [Vv]ulnerable\b", text)  # BHI: Vulnerable, SMT vulnerable
+            weak += ["module"] if "vulnerable module loaded" in text else []  # spectre_v2's last words, after a dash
             if re.search(r"(?i)\bvulnerable\b", text):  # a weak spot, or the whole mitigation, reads vulnerable
                 counts["partly vulnerable"] += 1
                 partly.append(f"{name}: {', '.join(weak)}" if weak else name)
@@ -2506,7 +3239,7 @@ def vulnerability_counts(cpu_block: str) -> str:
 
 def dmesg_facts(br: BugReport) -> dict[str, str]:
     """Return firmware, memory, and boot facts the kernel ring buffer states in a line's first SCAN_LIMIT characters."""
-    text = "\n".join(e.text[:SCAN_LIMIT] for e in br.dmesg)
+    text = "\n".join(with_login(e.text[:SCAN_LIMIT]) for e in br.dmesg)
     out = {}
     probes = (
         ("microcode", r"microcode: (?:updated early|Current revision):? (?:0x[0-9a-f]+ -> )?(0x[0-9a-f]+)"),
@@ -2527,14 +3260,16 @@ SCHED_PROBES = (  # the bug report's scheduler section: /sys/kernel/sched_ext, t
     ("bore", r"\bBORE (?:\(.+?\) )?CPU Scheduler modification (\S+)"),  # no parenthesis in the 6.12, 6.18, 7.3 patches
     ("ext-ops", r"^/sys/kernel/sched_ext/root/ops:(\S+)$"),
     ("ext-state", r"^/sys/kernel/sched_ext/state:(\w+)$"),
-    ("ext-absent", r"^(sched_ext not available)$"),
+    ("ext-absent", f"^({own_words('sched_ext not available')})$"),
 )
 
 
 def scheduler_facts(br: BugReport) -> dict[str, str]:
     """Return what the scheduler section states, keyed "bore" (its version) and "sched-ext" (scheduler and state)."""
     text = "\n".join(line.strip()[:SCAN_LIMIT] for _, line in section_slice(br.lines, br.sections, "sched"))
-    found = {key: hit[1] for key, pattern in SCHED_PROBES if (hit := re.search(pattern, text, re.MULTILINE))}
+    found = {}
+    for reading in (with_login(text), text):  # and as logged, as the last probe takes any placeholder
+        found |= {key: hit[1] for key, pattern in SCHED_PROBES if (hit := re.search(pattern, reading, re.MULTILINE))}
     out = {"bore": found["bore"]} if "bore" in found else {}
     ops, state = found.get("ext-ops", ""), found.get("ext-state", "")
     if ops or state:
@@ -2573,26 +3308,24 @@ def verify_health(m: Model) -> list[tuple[str, str, str, str]]:
 
 
 def install_tally(ij: InstallLog) -> str:
-    """Return the run summary's rows per result, as 4 PASS, 1 WARN, 1 FAIL, zeros left out; or that it has none."""
-    return ", ".join(f"{n:,}{NBSP}{k}" for k, n in ij.tally.items() if n) or "no run-summary row"
+    """Return a run's results, as 4 PASS, 1 WARN, 1 FAIL, zeros left out; or that its log has no run-summary row."""
+    return ", ".join(f"{n:,}{NBSP}{k}" for k, n in ij.results.items() if n) if ij.rows else "no run-summary row"
 
 
 def install_when(m: Model) -> str:
-    """Return when ry-install ended, against the captured boot, or its kernel start, where install_order() places it."""
+    """Return when ry-install ended, or its last record without a footer, against the boot as place_run() places it."""
     if m.ij is None or (ended := m.ij.ended) is None:
         return "its end is not stamped"
-    end = ended.replace(tzinfo=None)
-    if m.kernel_start and m.install_order:
+    end, what = wall_stamps(m.br, ended)[-1], "ended" if m.ij.finished else "its end is not logged; last record"
+    if m.install_order and m.install_at.end is not None:
         side = "before the kernel start of the captured boot" if m.install_order == "before" else "into the boot"
-        ends = install_ends(ended, None if m.foreign else m.vj.started, clock_ahead(m.br, m.kernel_start))
-        if len(spans := {duration_text(abs((m.kernel_start[0] - e).total_seconds())) for e in ends}) == 1:
-            return f"ended {spans.pop()} {side}"
+        return f"{what} {duration_text(abs(m.install_at.end))} {side}"
     sides = {"before": ", before the captured boot", "during": ", during the captured boot"}
-    return f"ended {end:%Y-%m-%d %H:%M:%S}{sides.get(m.install_order, '')}"
+    return f"{what} {end:%Y-%m-%d %H:%M:%S}{sides.get(m.install_order, '')}"
 
 
 def install_health(m: Model) -> list[tuple[str, str, str, str]]:
-    """Return the ry-install health row when the report reads a ry-install log: verdict, rows, and when it ended."""
+    """Return the ry-install health row when the report reads a ry-install log: verdict, results, and when it ended."""
     if (ij := m.ij) is None:
         return []
     detail = f"{install_tally(ij)}; {install_when(m)}"
@@ -2605,7 +3338,7 @@ def unit_failures(m: Model) -> list[tuple[str, str]] | None:
     if not m.br.journal:
         return None
     owner = {mt.no: f.fid for f in m.findings for mt in f.matches if mt.stream == "journal"}
-    lines = [e for e in m.br.journal if e.ident == "systemd" and UNIT_RESULT.match(e.text)]
+    lines = [e for e in m.br.journal if e.process == "systemd" and UNIT_RESULT.match(e.text)]
     return [(e.boot, owner.get(e.no, "")) for e in lines]
 
 
@@ -2626,7 +3359,7 @@ SENSOR_NAMES = {"cpu": "CPU", "mobo": "board", "gpu": "GPU"}  # inxi's sensor la
 
 def sensor_temps(text: str) -> list[str]:
     """Return inxi's CPU, board, and GPU temperatures as "CPU 49.6 °C", in the order inxi prints them."""
-    found = re.findall(r"\b(cpu|mobo|gpu)\S*:(?:\s+\S+\s+temp:)?\s+([\d.]+) C\b", text)
+    found = re.findall(r"\b(cpu|mobo|gpu)\S*:(?:\s+\S+\s+temp:)?\s+([\d.]+) C\b", with_login(text))
     return [f"{SENSOR_NAMES[name]} {value}{CELSIUS}" for name, value in found]
 
 
@@ -2641,7 +3374,7 @@ def hardware_health(m: Model) -> list[tuple[str, str, str, str]]:
     for key, label in labels:
         if key == "scheduler":
             rows += scheduler_health(f, label)
-        elif key in f and f[key] != "N/A":  # inxi's N/A states nothing to check
+        elif key in f:
             value = (", ".join(sensor_temps(f[key])) or f[key]) if key == "temperatures" else f[key]
             rows.append((label, value, "", "dmesg" if key in ("microcode", "secure-boot") else "inxi"))
     if "drive" in f:
@@ -2665,7 +3398,7 @@ def note_lines(found: Iterable[Finding]) -> set[int]:
 
 def keyword_entries(br: BugReport, boilerplate: set[int]) -> dict[str, int]:
     """Count each boot's journal entries holding a failure keyword, NOTE lines aside; a continuation is its entry's."""
-    hits = Counter(e.boot for e in br.journal if e.no not in boilerplate and KEYWORD_RE.search(e.text))
+    hits = Counter(e.boot for e in br.journal if e.no not in boilerplate and has_keyword(e.text))
     return {boot: hits[boot] for boot in ("current", "previous")}
 
 
@@ -2676,11 +3409,12 @@ SUBSYSTEMS = (
     ("USB and input", (r"usb\w*", "usb-storage", "hub", "xhci_hcd", r"[eo]hci\w*", r"hid\w*", r"hid-[\w-]+", "input",
                        r"i2c_hid\w*", "i8042", "psmouse", "atkbd", "mousedev", r"serio\d*", "uas", r"typec\w*",
                        r"ucsi\w*", "thunderbolt")),
-    ("Storage", (r"nvme\d*(?:n\d+)?", r"ata\d*", "scsi", "sd", "sr", "block", "ext4-fs", "xfs", "btrfs", "f2fs-fs",
-                 "fat-fs", "squashfs", r"zram\d*", r"dm-\d+", "device-mapper", r"md\d*", r"loop\d*", "virtio_blk",
-                 r"[sv]d[a-z]+", "fuse", "blk_update_request", "print_req_error", "io", "adaptive", "raid6", "libata")),
+    ("Storage", (r"nvme\d*(?:n\d+)?", r"ata\d*(?:\.\d+)?", "scsi", "sd", "sr", "block", "ext4-fs", "xfs", "btrfs",
+                 "f2fs-fs", "fat-fs", "exfat-fs", "squashfs", r"zram\d*", r"dm-\d+", "device-mapper", r"md\d*",
+                 "virtio_blk", r"[sv]d[a-z]+", "fuse", "blk_update_request", "print_req_error", "io", "adaptive",
+                 "raid6", "libata", "ahci", "ntfs3?", "jbd2", r"loop\d*")),
     ("Network", (r"r81\d\d", "igc", "igb", "e1000e?", r"mt7\w+", "iwlwifi", r"ath\d+k\w*", r"rtw\w+", "brcmfmac",
-                 "cfg80211", "mac80211", r"wlan\d+", r"wl[opsx]\w+", r"en[opsx]\w+", r"eth\d+", "net", "ipv6",
+                 "cfg80211", "mac80211", r"wl[\w.-]+", r"en[opsx][\w.-]+", r"eth\d[\w.-]*", "net", "ipv6",
                  "netlabel", r"nf_\w+", r"xt_\w+", "bridge", "tun", "wireguard", "virtio_net", "tcp", r"tcp_\w+",
                  "udp", "udp-lite", "ip", "mptcp", "table-perturb", "mctp", "drop_monitor")),
     ("Bluetooth", ("bluetooth", r"bt\w+", r"hci\d+")),
@@ -2711,27 +3445,35 @@ SUBSYSTEMS = (
 )  # fmt: skip
 SUBSYSTEM_RES = tuple((name, re.compile("|".join(patterns))) for name, patterns in SUBSYSTEMS)
 OTHER = "Other"
+COMM = r".{1,60}"  # a process's name in dmesg: up to 15 bytes, also spaces (Isolated Web Co), each \xNN at its longest
 SPLAT_LINE = re.compile(
     r"(?:BUG|Oops|WARNING|UBSAN):|general protection fault|Call Trace:|RIP: |Code: |Modules linked in:|Hardware name: "
     r"|---\[ end trace|INFO: task .+ blocked|-+\[ cut here \]|CPU: \d+ (?:UID: \d+ )?PID: |Tainted: \["
-    r"|(?:R[A-D]X|R[SD]I|R[SB]P|R(?:0[89]|1[0-5])|[CDEFGS]S|CR[0-4]|DR[0-7]|PKRU): |task:\S+ +state:|\"echo 0 > "
+    rf"|(?:R[A-D]X|R[SD]I|R[SB]P|R(?:0[89]|1[0-5])|[CDEFGS]S|CR[0-4]|DR[0-7]|PKRU): |task:{COMM} +state:|\"echo 0 > "
 )  # a kernel splat's lines, matched from their start: banner, task, registers, trace
 # Shared by DMESG_WORDING and SOURCE_WORDING: the OOM killer's lines and a machine-check report's, from their start.
-OOM_KILL = r"Out of memory|oom-kill:|oom_reaper:|Memory cgroup out of memory|\S+ invoked oom-killer:"
+OOM_KILL = rf"Out of memory|oom-kill:|oom_reaper:|Memory cgroup out of memory|{COMM} invoked oom-killer:"
 MACHINE_CHECK = r"(?:\{\d+\})?\[Hardware Error\]"
 
 
+# The kernel's line on a disk's partitions, as " nvme0n1: p1 p2" or " sda: unable to read partition table": a message of
+# its own, though it opens with a blank.
+PARTITION_LINE = re.compile(r" (?:nvme\d+n\d+|(?:[hsv]|xv)d[a-z]+|(?:loop|md|mmcblk|nbd|pmem|ublkb)\d\w*):(?: |$)")
 # Messages whose first word names no subsystem, known by their wording: error classes, kernel splats, setup lines.
 DMESG_WORDING = (
+    (PARTITION_LINE, "Storage"),
     (re.compile(r"\[drm:"), "GPU"),  # [drm:amdgpu_job_timedout [amdgpu]] *ERROR* …
-    (re.compile(r"(?:Buffer )?I/O error\b|[\w ]+ error, dev \S+, sector "), "Storage"),  # the block layer's errors
+    (re.compile(rf"(?:Buffer )?I/O error\b|[\w ]+ error, {DEV} \S+, sector "), "Storage"),  # the block layer's errors
     (re.compile(f"{OOM_KILL}|{MACHINE_CHECK}"), "CPU and memory"),  # OOM kills and machine-check reports
     (re.compile(r"No NUMA configuration found|\.\.\.\. node +#\d+, CPUs:|software IO TLB|IPI shorthand broadcast"
-                r"|page_reporting|\S+ \(\d+\): drop_caches: "), "CPU and memory"),  # memory setup and cache drops
+                rf"|page_reporting|{COMM} \(\d+\): drop_caches: "), "CPU and memory"),  # memory setup and cache drops
     (re.compile(r"Initiali[sz]e system trusted keyrings|Asymmetric key parser|Loading compiled-in X\.509"
                 r"|registered taskstats|Serial: 8250|\S+: ttyS\d+ at "), "Kernel core"),  # keys, accounting, serial
     (re.compile(r"Mirror/redirect action on|u32 classifier|Actions configured|Initializing XFRM netlink socket"
-                r"|warning: `\S+' uses wireless extensions"), "Network"),  # traffic control, IPsec setup, and wext
+                rf"|warning: `{COMM}' uses wireless extensions"), "Network"),  # traffic control, IPsec setup, and wext
+    (re.compile(rf"{NETDEV}: (?:authenticated$|associated$|(?:authenticate|associate) with |send auth to "
+                r"|RX (?:A|Rea)ssocResp from |(?:deauthenticat|disassociat)(?:ed|ing) from |Connection to AP "
+                r"|Limiting TX power to )"), "Network"),  # mac80211 on a link, after a device of any name
     (SPLAT_LINE, "Kernel core"),  # a splat and its lines: banner, task, registers
 )  # fmt: skip
 DMESG_PREFIXES = (
@@ -2748,6 +3490,7 @@ DMESG_PREFIXES = (
 
 def subsystem(text: str) -> str:
     """Return the subsystem a dmesg message belongs to by its wording or the prefix it starts with, or Other."""
+    text = with_login(text)
     if known := next((name for pattern, name in DMESG_WORDING if pattern.match(text)), None):
         return known
     hit = next((m for pattern in DMESG_PREFIXES if (m := pattern.match(text))), None)
@@ -2755,12 +3498,17 @@ def subsystem(text: str) -> str:
     return next((name for name, pattern in SUBSYSTEM_RES if pattern.fullmatch(prefix)), OTHER)
 
 
+def continues(text: str) -> bool:
+    """Return whether a dmesg line belongs to the message above: an indented one, but for a disk's partition line."""
+    return text[:1].isspace() and not PARTITION_LINE.match(with_login(text))
+
+
 def subsystem_lines(br: BugReport) -> dict[str, list[DmesgEntry]]:
     """Return the dmesg lines per subsystem in order of their first line (by time, then line), Other last."""
     groups: dict[str, list[DmesgEntry]] = {}
     name = OTHER
     for e in br.dmesg:
-        name = name if e.text[:1].isspace() else subsystem(e.text)
+        name = name if continues(e.text) else subsystem(e.text)
         groups.setdefault(name, []).append(e)
     order = sorted(groups, key=lambda k: (k == OTHER, min((e.t, e.no) for e in groups[k])))
     return {k: groups[k] for k in order}
@@ -2783,17 +3531,27 @@ def fish_quote(text: str) -> str:
 
 
 # The unit a systemd entry names, in "<unit>: Failed with result '…'" or "Failed to start <unit> - <description>".
-FAILED_UNIT = re.compile(r"(?:(.+?): Failed with result '|Failed to start (\S+\.[a-z]+) - )")
-UNIT_RESULT = re.compile(r"(.+?): Failed with result '([^']+)'")  # systemd's own message, after the unit name
+FAILED_WITH = rf"(.+?): {own_words('Failed with result')} '"  # systemd's own words, after the unit name
+FAILED_UNIT = re.compile(rf"(?:{FAILED_WITH}|{own_words('Failed to start')} (\S+\.[a-z]+) - )")
+UNIT_RESULT = re.compile(rf"{FAILED_WITH}([^']+)'")
 
 
-CORE_PID = re.compile(r"\bProcess (\d+) \(")  # systemd-coredump names the crashed process by PID
-MAX_LISTED = 6  # commands or comments an action lists of a kind (units, dumps, suggestions); the rest counted
+CORE_PID = re.compile(rf"(?<!\w){own_words('Process')} (\d+) \(")  # systemd-coredump names the crashed process by PID
+MAX_LISTED = 6  # commands or comments an action lists of a kind (units, crashes, suggestions); the rest counted
 COMMENT_RUNS = 8  # VJ or IJ line ranges a command-block comment lists before it counts the rest
 
 
-def failed_units(m: Model) -> list[tuple[str, str, bool]]:
-    """Return (unit, boot, user manager) for each failure the unit-failed finding holds, current boot first."""
+class FailedUnit(NamedTuple):
+    """A unit whose failure systemd logged."""
+
+    shown: str  # its name, masked
+    boot: str
+    user: bool  # logged by a user manager; which one, or in which login of one user, its PID does not tell
+    name: str  # as logged, never shown: it tells units apart that read alike once masked
+
+
+def failed_units(m: Model) -> list[FailedUnit]:
+    """Return the units whose failures the unit-failed finding holds, current boot first."""
     entries = {e.no: e for e in m.br.journal}
     found = set()
     for f in m.findings:
@@ -2801,20 +3559,37 @@ def failed_units(m: Model) -> list[tuple[str, str, bool]]:
             continue
         for mt in f.matches:
             e = entries.get(mt.no)
-            if e and e.pid and (hit := FAILED_UNIT.match(e.text)):
-                found.add((sanitize(hit.group(1) or hit.group(2)), e.boot, e.pid != "1"))
-    return sorted(found, key=lambda u: (u[1] != "current", u[2], u[0]))
+            if e and (hit := FAILED_UNIT.match(e.text)):
+                name = hit.group(1) or hit.group(2)
+                found.add(FailedUnit(sanitize(name), e.boot, bool(e.pid) and e.pid != "1", name))
+    return sorted(found, key=lambda u: (u.boot != "current", u.user, u))
 
 
-def unit_commands(units: Sequence[tuple[str, str, bool]]) -> list[str]:
+def unit_commands(units: Sequence[FailedUnit]) -> list[str]:
     """Return systemctl --failed (and --user --failed after a user unit failed), then journalctl for each unit."""
-    cmds = ["systemctl --failed", *(["systemctl --user --failed"] if any(u for _, _, u in units) else [])]
-    for name, boot, user in units[:MAX_LISTED]:
-        head = f"journalctl {'-b -1' if boot == 'previous' else '-b'} {'--user-unit' if user else '-u'} "
-        cmds.append(head + unit_glob(name, COMMAND_WIDTH - len(head)))
-    if len(units) > MAX_LISTED:
-        cmds.append(f"# {len(units) - MAX_LISTED:,} more: {section_ref('sub-7.6')}")
+    cmds = ["systemctl --failed", *(["systemctl --user --failed"] if any(u.user for u in units) else [])]
+    lines = list(dict.fromkeys(unit_search(u) for u in units))  # one line for units that read alike masked
+    cmds += lines[:MAX_LISTED]
+    if len(lines) > MAX_LISTED:
+        cmds.append(f"# {len(lines) - MAX_LISTED:,} more: {section_ref('sub-7.6')}")
     return cmds
+
+
+def unit_search(unit: FailedUnit) -> str:
+    """Return the journalctl command that finds a failed unit in its boot, a user unit in any user's manager."""
+    head = f"journalctl {'-b -1' if unit.boot == 'previous' else '-b'} "
+    if not unit.user:
+        return f"{head}-u {unit_glob(unit.shown, COMMAND_WIDTH - len(head) - 3)}"
+    # --user-unit matches these fields and the caller's UID, so it misses another user's units, as the login greeter's
+    name, fields = fish_quote(unit.shown), "USER_UNIT={0} + _SYSTEMD_USER_UNIT={0}"
+    search = f"; {head}{fields.format('$u')}"
+    for line in (head + fields.format(name), f"set -l u {name}{search}"):
+        if len(line) <= COMMAND_WIDTH and not PLACEHOLDER.search(unit.shown):
+            return line
+    # no field takes a pattern, as a masked or cut name is: the names the journal holds that fit it
+    names = "set -l u (journalctl -F USER_UNIT | string match "
+    pattern = unit.shown.replace("\\", "*")  # string match reads \\* as an asterisk
+    return f"{names}{unit_glob(pattern, COMMAND_WIDTH - len(names) - 1 - len(search))}){search}"
 
 
 def unit_glob(name: str, room: int) -> str:
@@ -2840,8 +3615,11 @@ def tip_comments(vj: VerifyLog, stop: VerifyItem | None) -> list[str]:
     for tip in tips[:MAX_LISTED]:
         hint = tip.text.removeprefix("↳").lstrip()  # the arrow ties a hint to its record, which the comment names
         named = tip.status != "INFO" or RUN_HINT.search(tip.text)
-        text = clip_start(sanitize(hint), QUOTE_CLIP) if named else clip(quote(hint), QUOTE_CLIP)
+        whole = sanitized_tail(hint, QUOTE_CLIP) if named else ""
+        text = clip_start(whole, QUOTE_CLIP) if named else clip(quote(hint), QUOTE_CLIP)
         fix = fix_start(text)  # found in the tip's own words: the comment's (VJ n) would read as a fix's parenthesis
+        if fix < 0 <= (at := fix_start(whole)):  # a fix longer than the clip keeps its start, the command
+            text = f"…{clip(whole[at:], QUOTE_CLIP - 1)}"
         lines, record = f"{tip.no}", under.get(tip.no)
         if record is not None and record.no not in cited:
             about = clip(quote(record.text), max(HINT_RECORD, QUOTE_CLIP - len(text)))
@@ -2860,13 +3638,15 @@ def verify_action(m: Model) -> Action | None:
     if m.foreign:  # another boot's or machine's failures: pairing_action() has the run that shows this boot's
         return None
     found = [f for f in m.findings if f.key.startswith("verify-")]
-    fails, ended_early = [f for f in found if f.key != UNFINISHED], [f for f in found if f.key == UNFINISHED]
-    shown, more = generator_failures(m.vj)
-    if not found and not more:
+    if not found:
         return None
+    fails = [f for f in found if f.anchor != LOG_ANCHOR]  # the records' own; the others concern the log
+    how = {UNFINISHED: unfinished(m.vj), UNLOGGED: f"the log lacks {m.vj.unlogged} the run counted"}
     sections = {(i.phase, i.section) for i in actionable(m.vj)}
     stop = m.vj.stopped
     cmds = comment(f"ry-verify stopped (VJ {stop.no}): {clip(quote(stop.text), QUOTE_CLIP)}") if stop else []
+    if m.vj.unlogged:
+        cmds += comment("ry-verify logs nothing after a failed write, as on a full disk: make room for its log first")
     cmds += tip_comments(m.vj, stop)
     if lapses := m.vj.lapses:
         lines = ranges([i.no for i in lapses], COMMENT_RUNS)
@@ -2879,17 +3659,15 @@ def verify_action(m: Model) -> Action | None:
     elif gates or lapses:
         cmds.append("sudo -v")
     cmds.append(f"{verify_script(m.vj)} --verify")
-    kinds = "FAIL, GEN_FAIL, or WARN" if shown else "FAIL or WARN"
+    gen = "GEN_FAIL" in m.vj.unlogged or any(i.counted == "GEN_FAIL" for i in m.vj.items)
+    kinds = "FAIL, GEN_FAIL, or WARN" if gen else "FAIL or WARN"
     reasons = [f"{plural(len(fails), 'finding')} in {plural(len(sections), 'ry-verify section')} with {kinds}"]
-    if more:  # generator failures ry-verify counted without a record that shows them
-        failed = f"{plural(more, 'more generator failure' if shown else 'generator failure')} (GEN_FAIL)"
-        reasons = [*(reasons if fails else []), f"ry-verify counted {failed}"]
-    if ended_early:
-        reasons = [*(reasons if fails or more else []), f"{ended_early[0].fid}, {unfinished(m.vj)}"]
-    done = f"ry-verify exits 0 and logs no {'FAIL, GEN_FAIL, or WARN' if shown or more else 'FAIL or WARN'}"
+    reasons = [*(reasons if fails else []), *[f"{f.fid}, {how[f.key]}" for f in found if f.key in how]]
+    done = f"ry-verify exits 0 and logs no {kinds}"
     if hardware_mismatch(m.vj):
         done += ", the hardware-mismatch warning aside"
-    title = "Fix the failing ry-verify checks" if fails or more else "Run ry-verify to its end"
+    title = "Run ry-verify to its end" if how[UNFINISHED] else "Run ry-verify again, with room for its log"
+    title = "Fix the failing ry-verify checks" if fails else title
     return Action("", title, "; ".join(reasons), cmds, done, fids(found))
 
 
@@ -2912,29 +3690,93 @@ def install_rerun(ij: InstallLog) -> list[str]:
     argv = ij.header.get("argv")
     args = argv[1:] if isinstance(argv, list) and all(isinstance(a, str) for a in argv[1:]) else []
     line = " ".join([script, *(fish_quote(a) for a in args)])
-    if any(re.match(r"--?i", a) for a in args) and all(sanitize(a) == a for a in args) and len(line) <= COMMAND_WIDTH:
+    if any(re.match(r"--?i", a) for a in args) and all(map(pasteable, args)) and len(line) <= COMMAND_WIDTH:
         return [line]
     return comment(f"run {script} --install-file with the file the log's header names (IJ {ij.header_no})")
+
+
+def left_restarts(ij: InstallLog, said: Sequence[Match], order: str) -> tuple[list[Match], list[Match]]:
+    """Return the rows or records of the restarts a full install did not make and a rerun skips.
+
+    Finalize, the last step, drops the pending-apply list: a run cut before its run summary still owes them, and the
+    rerun retries them, but only in the boot of the run (order "during"), as the next one drops the list. Those left to
+    the next boot or login come first, save in a run the captured boot followed (order "before"), as that boot applied
+    them; those of a unit that is not enabled come second.
+    """
+    if order == "during" and not ij.matrix and ij.status[0] in ("interrupted", "unknown"):
+        return [], []
+    text = ij.logged  # not the quote, which masks a login that is one of the words matched, as user
+    skipped = any(RELOAD_SKIPPED.match(r.evidence) for r in ij.rows)  # a rerun reloads, but restarts no PowerDevil
+    left = [mt for mt in said if LEFT_RESTART.match(text[mt.no]) or (skipped and USER_RELOAD.match(text[mt.no]))]
+    return ([] if order == "before" else left), [mt for mt in said if UNIT_OFF.match(text[mt.no])]
 
 
 def post_hook_records(ij: InstallLog, noted: Sequence[Match], order: str) -> tuple[list[Match], list[Match]]:
     """Return the records an --install-file run's post-hook logged that a rerun of the unchanged file does not settle.
 
-    The rerun skips the post-hook; from ry-install 7.311.0 it retries the live-apply the pending-apply list owes for a
-    file that list keeps, if the run could write the list, which settles all but RETRY_KEEPS. Those that left their
+    The rerun skips the post-hook; from ry-install 7.311.0, but only in the boot of the run (order "during"), as the
+    next one drops the pending-apply list, it retries the live-apply that list owes for a file it keeps, if the run
+    could write the list and did not strike the file from it, which settles all but RETRY_KEEPS. Those that left their
     change to the next boot or login come first, save in a run the captured boot followed (order "before"), as that
-    boot applied it; those that left none come second.
+    boot applied it; those that left none, or whose unit no boot starts, come second. Where the log ends within the
+    post-hook, the file's own record stands for what the hook did not do.
     """
     wrote = next((i for i in ij.items if i.status == "OK" and i.text.startswith("→ ")), None)
-    owes = wrote is not None and wrote.text.removesuffix(" (unchanged)").endswith(OWED_APPLY)
+    kept = tuple(f for since, files in OWED_APPLY.items() if (ij.version or (0, 0, 0)) >= since for f in files)
+    owes = wrote is not None and wrote.text.removesuffix(" (unchanged)").endswith(kept)
     owes = owes and OWED_UNSAVED not in ij.events  # a list the run could not write owes nothing: a rerun skips
-    retries = owes and (ij.version or (0, 0, 0)) >= OWED_RERUN  # a live-apply left owed: a same-boot rerun retries it
-    if wrote is None or wrote.text[2:] in BOOT_CASCADE or (wrote.text.endswith(" (unchanged)") and not retries):
+    if wrote is None or wrote.text[2:] in BOOT_CASCADE or (wrote.text.endswith(" (unchanged)") and not owes):
         return [], []  # nothing landed, or a rerun does as this run did: the bytes were current, or the cascade reruns
-    after = {i.no for i in ij.items if i.no > wrote.no}  # records only: not a footer that a bare count cites
-    mine = [mt for mt in noted if mt.no in after and (not retries or any(k in mt.text for k in RETRY_KEEPS))]
-    left = [mt for mt in mine if LEFT_TO_BOOT.search(mt.text)]
-    return ([] if order == "before" else left), [mt for mt in mine if mt not in left]
+    # a live-apply left owed: a rerun in the same boot retries it
+    retries = owes and OWED_DROPPED not in ij.events and order == "during"
+    boots = not any(NOT_AT_BOOT in i.text for i in ij.items)  # whether a boot applies the file
+    # records only: not a footer that a bare count cites
+    after = {i.no: f"{i.status}: {i.text}" for i in ij.items if i.no > wrote.no}
+    mine = [mt for mt in noted if mt.no in after]
+    if retries:  # an INFO record is the note on why no boot makes the restart that the one above it deferred
+        mine = [mt for mt in mine if RETRY_KEEPS in after[mt.no] or after[mt.no].startswith("INFO")]
+    left = [mt for mt in mine if boots and LEFT_TO_BOOT.search(after[mt.no])]
+    hooked = [mt for mt in mine if not (boots and LEFT_TO_BOOT.search(after[mt.no]))]
+    if boots and not (left or owes or any(r.get("data") == HOOK_ENDED for r in ij.records)):
+        left = [Match("install", wrote.no, quote(f"OK: {wrote.text}"))]
+    return ([] if order == "before" else left), hooked
+
+
+def reboot_first(m: Model) -> str:
+    """Return the note that a ry-install rerun fails until a reboot, as the replaced kernel still runs; or ""."""
+    gone = m.ij.events.get(MODULES_GONE) if m.ij and m.install_order != "before" else None
+    # after a boot-critical failure, or a run that ended early, perhaps in its boot rebuild, a reboot waits for a rerun
+    if gone is None or any(f.key in (INSTALL_CRITICAL, INSTALL_UNFINISHED) for f in m.findings):
+        return ""
+    return f"reboot first: an upgrade removed the running kernel's modules (IJ {gone[0]}), which nft -c needs"
+
+
+def reboot_notes(
+    m: Model, waiting: Sequence[InstallRow], owed: Sequence[Match], *, rerun: bool
+) -> tuple[list[str], list[str]]:
+    """Return the comments above and below a ry-install rerun: the reboot it needs first, and what a reboot applies."""
+    steps = []
+    if waiting:
+        lines, verb = ranges([r.no for r in waiting], COMMENT_RUNS), "applies" if len(waiting) == 1 else "apply"
+        steps.append(f"{plural(len(waiting), 'deferred step')} (IJ {lines}) {verb} at the next boot")
+    if owed:
+        lines = ranges([mt.no for mt in owed], COMMENT_RUNS)
+        steps.append(f"ry-install left {plural(len(owed), 'change')} (IJ {lines}) to the next boot or login")
+    after = f"{'capture the bug report and ' if waiting else ''}run ry-verify again"
+    if first := reboot_first(m):  # that boot applies the steps too
+        return comment("; ".join([first, *steps])), comment(f"then {after}") if steps else []
+    then = "then reboot" if rerun else "reboot"
+    return [], comment(f"{then}: {' and '.join(steps)}; {after} after it") if steps else []
+
+
+def by_hand(m: Model, hooked: Sequence[Match], step: str) -> list[str]:
+    """Return the comment on the rows or records that no ry-install rerun settles, and the ry-verify run after them."""
+    again, text = f"skips the {step} a file it finds unchanged", m.ij.logged if m.ij else {}
+    if any(RETRY_KEEPS in text[mt.no] for mt in hooked):
+        again = "leaves the restart deferred"
+    lines = ranges([mt.no for mt in hooked], COMMENT_RUNS)
+    note = f"a rerun {again}: act on IJ {lines} by hand, then run ry-verify"
+    return [*comment(note), f"{verify_script(m.vj)} --verify"]
 
 
 def install_action(m: Model) -> Action | None:
@@ -2947,7 +3789,7 @@ def install_action(m: Model) -> Action | None:
     found = [f for f in m.findings if f.key.startswith("install-") and f.key != INSTALL_PAIR and f.severity != "INFO"]
     if not found:
         return None
-    rows = {r.no: r for r in m.ij.rows}
+    rows, text = {r.no: r for r in m.ij.rows}, m.ij.logged
     acting = [rows[f.matches[0].no] for f in found if f.anchor.startswith("ryi-")]  # a row's own finding only
     fixing, waiting = [r for r in acting if r.result != "DEFER"], [r for r in acting if r.result == "DEFER"]
     critical = [f for f in found if f.key == INSTALL_CRITICAL]
@@ -2962,40 +3804,39 @@ def install_action(m: Model) -> Action | None:
     if rest := fixing[MAX_LISTED:]:
         cmds += comment(f"{plural(len(rest), 'more row')}: IJ {ranges([r.no for r in rest], COMMENT_RUNS)}")
     noted = [mt for f in found if f.anchor == "sub-9.2" for mt in f.matches]  # a run without a summary: its records
+    noted += [  # and the INFO one below a deferred restart's WARN that says why no boot makes it
+        Match("install", i.no, quote(f"INFO: {i.text}"))
+        for i in m.ij.items
+        if i.status == "INFO" and NOT_AT_BOOT in i.text
+    ]
     for mt in noted[:MAX_LISTED]:
         cmds += comment(f"ry-install (IJ {mt.no}): {clip(mt.text, QUOTE_CLIP)}")
     if more := noted[MAX_LISTED:]:
         cmds += comment(f"{plural(len(more), 'more record')}: IJ {ranges([mt.no for mt in more], COMMENT_RUNS)}")
     # a unit or package only the full install enables or adds: an --install-file rerun leaves it off and passes
-    enable = not summary_ and any("the full install " in mt.text for mt in noted)
+    enable = not summary_ and any("the full install " in i.text for i in m.ij.items)
+    said = [*(mt for f in found if f.anchor.startswith("ryi-") for mt in f.matches), *noted]  # each row, each record
     # a rerun of the unchanged file skips the post-hook and passes, save one from 7.311.0 that retries an owed
-    # live-apply (post_hook_records()): a change the hook left to the next boot or login waits for a reboot, as a
-    # DEFER row's does, and any other record wants acting on by hand, then ry-verify
-    owed, hooked = ([], []) if summary_ or enable else post_hook_records(m.ij, noted, m.install_order)
-    acted = [mt for mt in noted if mt not in owed and mt not in hooked]
-    rerun = bool(fixing or critical or acted or any(f.key == INSTALL_UNFINISHED for f in found))
+    # live-apply (post_hook_records()), and one of the install skips the restarts it left (left_restarts()): a change
+    # left to the next boot or login waits for a reboot, as a DEFER row's does, and any other post-hook record, or a
+    # restart no boot makes up for, wants acting on by hand, then ry-verify
+    skips = left_restarts if summary_ else post_hook_records
+    owed, hooked = ([], []) if critical or enable else skips(m.ij, said, m.install_order)
+    aside = {mt.no for mt in (*owed, *hooked)}
+    acted = [mt for mt in said if mt.no not in aside and not text[mt.no].startswith("DEFER")]
+    rerun = bool(critical or acted or any(f.key == INSTALL_UNFINISHED for f in found))
+    before, after = reboot_notes(m, waiting, owed, rerun=rerun)
+    cmds += before
     if rerun:
         cmds += ["sudo -v", *([script_word(m.ij.header, INSTALL_SCRIPT, "")] if enable else install_rerun(m.ij))]
-    if waiting:
-        lines = ranges([r.no for r in waiting], COMMENT_RUNS)
-        then = "then reboot" if rerun else "reboot"
-        verb = "applies" if len(waiting) == 1 else "apply"
-        cmds += comment(f"{then}: {plural(len(waiting), 'deferred step')} (IJ {lines}) {verb} at the next boot; "
-                        "capture the bug report and run ry-verify again after it")  # fmt: skip
-    if owed:
-        then = "then reboot" if rerun else "reboot"
-        lines = ranges([mt.no for mt in owed], COMMENT_RUNS)
-        cmds += comment(f"{then}: ry-install left {plural(len(owed), 'change')} (IJ {lines}) to the next boot or "
-                        "login; run ry-verify again after it")  # fmt: skip
+    cmds += after
     if hooked:
-        cmds += [*comment(f"a rerun skips the post-hook of a file it finds unchanged: act on IJ "
-                          f"{ranges([mt.no for mt in hooked], COMMENT_RUNS)} by hand, then run ry-verify"),
-                 f"{verify_script(m.vj)} --verify"]  # fmt: skip
+        cmds += by_hand(m, hooked, "restart for" if summary_ else "post-hook of")
     # as ry-verify's test reads; from 7.311.0 a rerun in the same boot retries the NetworkManager restart a deferral
-    # left owed (RETRY_KEEPS[0]) and, over Wi-Fi, defers it again
+    # left owed (RETRY_KEEPS) and, over Wi-Fi, defers it again
     clean = "ry-install exits 0 and logs no FAIL or WARN" + (
         ", the NetworkManager restart-deferred warning aside"
-        if (m.ij.version or (0, 0, 0)) >= OWED_RERUN and any(RETRY_KEEPS[0] in mt.text for mt in owed)
+        if (m.ij.version or (0, 0, 0)) >= OWED_RERUN and any(RETRY_KEEPS in text[mt.no] for mt in owed)
         else ""
     )
     if hardware_mismatch(m.ij):  # a rerun on this hardware logs it again
@@ -3004,15 +3845,18 @@ def install_action(m: Model) -> Action | None:
         ", the hardware-mismatch warning aside" if hardware_mismatch(m.vj) else ""
     )
     tests = [("ry-install's run summary shows no FAIL or WARN row" if summary_ or enable else clean)] if rerun else []
-    tests += ["a report of a later boot shows no deferred step"] if waiting else []
+    tests += ["a report of a later boot lists no deferred step as LOW"] if waiting else []
     tests += [f"after a reboot, {verified}"] if owed else []
     tests += [verified] if hooked and not owed else []
     # a sentence opens with a capital, a tool's name aside; capitalize() would lower FAIL and WARN too
     done = j if (j := "; ".join(tests)).startswith("ry-") else j[:1].upper() + j[1:]
     title = "Fix the failing ry-install steps" if fixing or critical or noted else "Run ry-install to its end"
     title = title if rerun or hooked else "Reboot to apply the deferred ry-install steps"
-    where = "sub-9.2" if noted else "sub-9.1"  # a run without a summary: Section 9.2 lists its records
-    return Action("", title, f"{', '.join(fids(found))} in {section_ref(where)}", cmds, done, fids(found))
+    # Section 9.1 lists the rows, 9.2 the records; findings on the run itself, or of both kinds, are in Section 9
+    places = {"sub-9.1" if f.anchor.startswith("ryi-") else f.anchor for f in found}
+    where = places.pop() if len(places) == 1 else INSTALL_ANCHOR
+    why = f"{', '.join(fids(found))} in {section_ref(where)}"
+    return Action("", title, why, cmds, done, fids(found), reboots=bool(before or after))
 
 
 def install_pairing_action(m: Model) -> Action | None:
@@ -3028,52 +3872,83 @@ def install_pairing_action(m: Model) -> Action | None:
     reason = found[0].title.partition(": ")[2]  # install_pair()'s first reason, as install_lead() reads it
     why = f"{found[0].fid}, {lit(reason)}"
     timing = reason == "ry-verify started before ry-install ended"  # the order alone
-    note = "run ry-install and ry-verify of one version and profile: ry-install before the reboot, ry-verify after it"
+    note = f"{first}; then " if (first := "" if timing else reboot_first(m)) else ""
+    note += "run ry-install and ry-verify of one version and profile: ry-install before "
+    note += f"{'another' if first else 'the'} reboot, ry-verify after it"
     if timing:  # ry-verify ran in the captured boot, which began before the install ended: pairing_action()'s rerun
         # sudo -v opens install_action()'s ry-install rerun, which would end after this run: this run goes after it
         rerun = (act := install_action(m)) is not None and "sudo -v" in act.commands
         note = f"after {'the ry-install rerun and ' if rerun else ''}a reboot, capture the bug report again first "
         note += "(sudo cachyos-bugreport.sh); then build the report anew"
     cmds = [*comment(note), *([f"{verify_script(m.vj)} --verify"] if timing else ["sudo -v", *install_rerun(m.ij)])]
-    return Action("", "Pair ry-install with ry-verify", why, cmds, "A new report shows no pairing finding", fids(found))
+    title, done = "Pair ry-install with ry-verify", "A new report shows no pairing finding"
+    return Action("", title, why, cmds, done, fids(found), reboots=True)
+
+
+def oom_result(match: Match) -> bool:
+    """Return whether a line of evidence is systemd's OOM_RESULT entry on a unit, and no line of the kernel's."""
+    return OOM_RESULT in with_login(match.logged)
+
+
+def kernel_actions(m: Model) -> list[Action]:
+    """Return the actions for the KERNEL_ERRORS findings: the kernel's journal, and systemd-oomd's for a unit's kill."""
+    acts, cause, found = [], "The cause is identified", [f for f in m.findings if f.key in KERNEL_ERRORS]
+    killed = {mt.boot for f in found for mt in f.matches if oom_result(mt)}
+    oomd = [
+        f"journalctl {which} -u systemd-oomd"
+        for which, boot in (("-b", "current"), ("-b -1", "previous"))
+        if boot in killed
+    ]
+    alone = [f for f in found if all(oom_result(mt) for mt in f.matches)]  # the kills no kernel line shows
+    if kernel := [f for f in found if f not in alone]:
+        # "" for dmesg lines, which are the current boot
+        boots = {mt.boot for f in kernel for mt in f.matches if not oom_result(mt)}
+        level = "notice" if any(f.key == "kernel-taint" for f in kernel) else "warning"  # some taints are notices
+        texts = [with_login(mt.logged) for f in kernel for mt in f.matches]
+        level = next((low for low, words in QUIET_ERRORS if any(words.search(t) for t in texts)), level)
+        cmds = [
+            f"journalctl -k {which} -p {level} -o short-monotonic"
+            for which, wanted in (("-b", bool(boots - {"previous"})), ("-b -1", "previous" in boots))
+            if wanted
+        ]
+        why = f"{', '.join(f.fid for f in kernel)} in {section_ref('sub-2.1')}"
+        if not alone:
+            cmds += oomd  # for the units of a finding on kills that has kernel lines too
+        acts.append(Action("", "Investigate the kernel errors", why, cmds, cause, fids(kernel)))
+    if alone:
+        title = f"Investigate the out-of-memory kill{'s' if len(alone[0].matches) > 1 else ''}"
+        acts.append(Action("", title, f"{alone[0].fid} in {section_ref('sub-2.1')}", oomd, cause, fids(alone)))
+    return acts
 
 
 def failure_actions(m: Model) -> list[Action]:
     """Return the actions for the ry-verify and ry-install logs, then those for the bug report's findings."""
     acts = [a for a in (pairing_action(m), verify_action(m), install_pairing_action(m), install_action(m)) if a]
+    acts += kernel_actions(m)
     cause = "The cause is identified"
-    if kernel := [f for f in m.findings if f.key in KERNEL_ERRORS]:
-        boots = {mt.boot for f in kernel for mt in f.matches}  # "" for dmesg lines, which are the current boot
-        cmds = [
-            f"journalctl -k {which} -p warning -o short-monotonic"
-            for which, wanted in (("-b", bool(boots - {"previous"})), ("-b -1", "previous" in boots))
-            if wanted
-        ]
-        why = f"{', '.join(f.fid for f in kernel)} in {section_ref('sub-2.1')}"
-        acts.append(Action("", "Investigate the kernel errors", why, cmds, cause, fids(kernel)))
     if reset := [f for f in m.findings if f.key == "reset-abnormal"]:
         why = f"{reset[0].fid} in {section_ref('sub-2.1')}"
         acts.append(Action("", "Find why the previous boot ended", why, ["journalctl -b -1 -e"], cause, fids(reset)))
     cores = [f for f in m.findings if f.key == "core-dump"]
-    if dumps := sorted({int(pid) for f in cores for mt in f.matches for pid in CORE_PID.findall(mt.text)}):
-        cmds = ["coredumpctl list", *[f"coredumpctl info {pid}" for pid in dumps[:MAX_LISTED]]]
-        if len(dumps) > MAX_LISTED:
-            cmds.append(f"# {len(dumps) - MAX_LISTED:,} more: coredumpctl list names them all")
-        why = f"{plural(len(dumps), 'process', 'processes')} dumped core"
-        done = "The crashing program is identified" if len(dumps) == 1 else "The crashing programs are identified"
-        title = "Inspect the core dump" if len(dumps) == 1 else "Inspect the core dumps"
+    if crashes := {(mt.boot, int(pid)) for f in cores for mt in f.matches for pid in CORE_PID.findall(mt.logged)}:
+        pids = sorted({pid for _, pid in crashes})  # coredumpctl info shows the crashes of a PID in either boot
+        cmds = ["coredumpctl list", *[f"coredumpctl info {pid}" for pid in pids[:MAX_LISTED]]]
+        if len(pids) > MAX_LISTED:
+            cmds.append(f"# {len(pids) - MAX_LISTED:,} more: coredumpctl list names them all")
+        why = f"{plural(len(crashes), 'process', 'processes')} crashed"
+        done = "The crashing program is identified" if len(crashes) == 1 else "The crashing programs are identified"
+        title = "Inspect the crash" if len(crashes) == 1 else "Inspect the crashes"
         acts.append(Action("", title, why, cmds, done, fids(cores)))
     if units := failed_units(m):
-        names, boots = list(dict.fromkeys(u[0] for u in units)), {u[1] for u in units}
-        both = len(boots) > 1
-        where = "both boots" if both else f"the {boots.pop()} boot"
-        name = lit(clip(names[0], QUOTE_LIMIT))  # cut as a quote is; unit_glob() takes the whole name
-        failed = f"`{name}` failed" if len(names) == 1 else f"{plural(len(names), 'unit')} failed"
+        cur, prev = (sum(1 for u in units if u.boot == boot) for boot in ("current", "previous"))
+        both, one = cur and prev, len({(u.name, u.user) for u in units}) == 1
+        where = "both boots" if both else f"the {units[0].boot} boot"
+        name = lit(clip(units[0].shown, QUOTE_LIMIT))  # cut as a quote is; unit_search() takes the whole name
+        failed = f"`{name}` failed" if one else f"{plural(len(units), 'unit')} failed"
         why = f"{failed} in {where}"
-        if both and len(names) > 1:  # each boot's units: "in both boots" would say that every unit failed in both
-            cur, prev = (len({u[0] for u in units if u[1] == boot}) for boot in ("current", "previous"))
+        if both and not one:  # each boot's units: "in both boots" would say that every unit failed in both
             why = f"{plural(cur, 'unit')} failed in the current boot and {prev:,} in the previous"
-        title = "Inspect the failed unit" if len(names) == 1 else "Inspect the failed units"
+        title = "Inspect the failed unit" if one else "Inspect the failed units"
         owners = fids(f for f in m.findings if f.key == "unit-failed")
         acts.append(Action("", title, why, unit_commands(units), "No unit stays failed", owners))
     elif unnamed := [f for f in m.findings if f.key == "unit-failed"]:  # its lines name no unit
@@ -3099,25 +3974,27 @@ def id_ranges(ids: Sequence[str]) -> str:
     return ", ".join(f"{r[0][0]}-{r[0][1]}" + (f"–{r[-1][0]}-{r[-1][1]}" if len(r) > 1 else "") for r in runs) or "—"
 
 
-def redacted_unit_commands(m: Model, f: Finding) -> list[str]:
-    """Return a journal search per boot and manager of the finding's entries; it names the unit redacted here."""
-    entries = {e.no: e for e in m.br.journal}
-    found = {(e.boot, bool(e.pid) and e.pid != "1") for mt in f.matches if (e := entries.get(mt.no))}
+def redacted_unit_commands(_m: Model, f: Finding) -> list[str]:
+    """Return a journal search per boot of the finding's entries, of every manager; it names the unit redacted here."""
     return [
-        f"journalctl {'-b -1' if boot == 'previous' else '-b'} {'--user ' if user else ''}"
-        "-o cat -p warning -g 'Failed with result'"
-        for boot, user in sorted(found, key=lambda k: (k[0] != "current", k[1]))
+        f"journalctl {which} -p warning -g 'Failed with result'"
+        for boot, which in (("current", "-b"), ("previous", "-b -1"))
+        if any(mt.boot == boot for mt in f.matches)
     ]
 
 
 def p2p_commands(_m: Model, f: Finding) -> list[str]:
     """Return the restart and the state check of each P2P device in the evidence, under the drop-in that unmanages."""
-    found = {d for mt in f.matches for d in re.findall(r"\bp2p-dev-(?:\w|\[[^\]\s]*\]?)+", mt.text)}
-    devices = sorted(d for d in found if "[" not in d)  # a masked MAC, as in p2p-dev-wlx[MAC], names no device
+    # as every such name opens
+    texts = (re.sub(rf"p2p-{HIDDEN}-", "p2p-dev-", with_login(mt.logged)) for mt in f.matches)
+    # the name runs on to a blank, a bracket, a slash, a quote, or a mark that ends or parts words
+    names = (d for text in texts for d in re.findall(r"""\bp2p-dev-([^\s()\[\]/'":;,]+)""", text))
+    found = {sanitize(as_logged(d.rstrip("."))) for d in names}
+    devices = sorted(d for d in found if not re.search(r"[\[<]", d))  # a masked part, as [MAC], names no device
     return [
         *comment("a conf.d drop-in unmanages it: a [device-*] section with match-device=type:wifi-p2p and managed=0"),
         "sudo systemctl restart NetworkManager.service",
-        *[f"nmcli -g GENERAL.STATE device show {fish_quote(d)}" for d in devices[:MAX_LISTED]],
+        *[f"nmcli -g GENERAL.STATE device show {fish_quote(f'p2p-dev-{d}')}" for d in devices[:MAX_LISTED]],
         *([f"# {len(devices) - MAX_LISTED:,} more: nmcli device lists them all"] if len(devices) > MAX_LISTED else []),
         *(["nmcli -g DEVICE,TYPE,STATE device | string match '*:wifi-p2p:*'"] if len(devices) < len(found) else []),
     ]
@@ -3125,7 +4002,7 @@ def p2p_commands(_m: Model, f: Finding) -> list[str]:
 
 def joystick_commands(_m: Model, f: Finding) -> list[str]:
     """Return the session-environment check under the evidence's device IDs, written as SDL lists them."""
-    found = [ids for mt in f.matches for ids in USB_ID.findall(mt.text)]
+    found = [ids for mt in f.matches for ids in USB_ID.findall(with_login(mt.logged))]
     ids = list(dict.fromkeys(f"0x{vendor}/0x{product}".lower() for vendor, product in found))
     lead = "SDL_GAMECONTROLLER_IGNORE_DEVICES takes vendor/product IDs, comma-separated"
     more = f" and {len(ids) - MAX_LISTED:,} more" if len(ids) > MAX_LISTED else ""
@@ -3136,14 +4013,25 @@ def joystick_commands(_m: Model, f: Finding) -> list[str]:
     ]
 
 
+def drive_commands(m: Model, f: Finding) -> list[str]:
+    """Return the SMART report of each failing drive, which inxi names on the ID line above the drive's SMART line."""
+    drives, name = [], ""
+    for line in (with_login(text) for _, text in m.br.inxi):
+        name = hit[1] if (hit := re.match(rf"\s*ID-\d+: /{DEV}/(\S+)", line)) else name
+        if name and any(p.search(line) for p in COMPILED[f.key]):
+            drives.append(name)
+    more = [f"# {len(drives) - MAX_LISTED:,} more: sudo inxi -Da lists them all"] if len(drives) > MAX_LISTED else []
+    return [*(f"sudo smartctl -a /dev/{fish_quote(name)}" for name in drives[:MAX_LISTED]), *more]
+
+
 def jack_commands(_m: Model, _f: Finding) -> list[str]:
-    """Return the package swap; pacman asks to remove jack2, which conflicts with pipewire-jack."""
-    return [*comment("pacman asks to remove jack2, which conflicts"), "sudo pacman -Syu pipewire-jack"]
+    """Return the package swap; pacman asks to remove jack2 or jack, which conflicts with pipewire-jack."""
+    return [*comment("pacman asks to remove jack2 or jack, which conflicts"), "sudo pacman -Syu pipewire-jack"]
 
 
 # The commands of each rule's task, built from its finding's evidence; a task without an entry has none.
 RULE_COMMANDS: dict[str, Callable[[Model, Finding], list[str]]] = {
-    "redacted-unit": redacted_unit_commands, "nm-p2p": p2p_commands,
+    "redacted-unit": redacted_unit_commands, "nm-p2p": p2p_commands, "drive-health": drive_commands,
     "hid-joystick": joystick_commands, "jack-server": jack_commands,
 }  # fmt: skip
 NO_TASK = "The finding no longer shows"  # the completion test of a finding whose rule names no task
@@ -3169,6 +4057,7 @@ def plan_actions(m: Model) -> list[Action]:
     """Return the actions the findings call for, each with its commands, if any, and a completion test."""
     acts = failure_actions(m)
     acts += rule_actions(m, {fid for a in acts for fid in a.findings})
+    acts.sort(key=lambda a: a.reboots)  # a reboot last: the others' look-ups count boots from the running one
     for n, a in enumerate(acts, 1):
         a.aid = f"A-{n}"
     return acts
@@ -3177,12 +4066,17 @@ def plan_actions(m: Model) -> list[Action]:
 def analyze(br: BugReport, vj: VerifyLog, ij: InstallLog | None = None) -> Model:
     """Run every analysis step and return the model the report is built from; ij is the ry-install log, if any."""
     STATE.root_uuid = root_uuid(br) or vj.root_uuid  # ry-verify's, where the bug report redacts it
-    names = {n for log in (vj, ij) if log for n in HOME_LOGIN.findall(str(log.records))}
+    # unlike those mask() hides, a login of any length, as the capture script redacts it; no rule's word is over 32 long
+    said = "\n".join(json.dumps(log.records, ensure_ascii=False) for log in (vj, ij) if log)  # repr() escapes a joiner
+    homes = Counter(re.findall(rf"/home/(?!<)([{WORD}.+-]{{1,32}})", said))
+    STATE.login = homes.most_common(1)[0][0] if homes else ""
+    names = set(HOME_LOGIN.findall(said))
     if len(names) > LOGINS_MAX:
         msg = f"the JSONL logs name {len(names):,} home directories; a ry-verify or ry-install log names a few"
         raise InputError(msg)
     logins = "|".join(sorted(map(re.escape, names), reverse=True))
-    STATE.logins = re.compile(rf"({PLACEHOLDER.pattern})|\b(?:{logins})\b") if names else None
+    # not \b, which does not hold past a login's closing hyphen or before its opening dot
+    STATE.logins = re.compile(rf"({PLACEHOLDER.pattern})|(?<!\w)(?:{logins})(?!\w)") if names else None
     facts = {**inxi_facts(br), **dmesg_facts(br), **scheduler_facts(br)}
     if "kernel" not in facts and (release := kernel_release(br)):
         facts["kernel"] = release  # the report header's uname line stands in for a missing inxi block
@@ -3190,19 +4084,24 @@ def analyze(br: BugReport, vj: VerifyLog, ij: InstallLog | None = None) -> Model
     facts = {k: clip(sanitize(v, fact=True), QUOTE_LIMIT) for k, v in facts.items()}
     found = attribute(br)
     start = kernel_start(br)
-    foreign = foreign_log(br, vj, facts.get("cpu", ""), start)
+    cmdline = cmdline_rows(br, vj)
+    clocks = boot_clocks(br, start)
+    verify_at = place_run(br, clocks, (vj.started, vj.finished))
+    foreign = foreign_log(br, vj, facts.get("cpu", ""), verify_at, cmdline[1])
     if not foreign:  # another system's records, or another boot's, say nothing of this one
         apply_mitigations(found, vj)
         cite_records(found, vj)
     findings = [f for f in found.values() if f.severity in FINDING_LEVELS]
     findings += [pairing_finding(vj, foreign)] if foreign else verify_findings(vj)
-    if not foreign and (ended_early := unfinished_finding(vj)):  # a foreign log's rerun answers this too
-        findings.append(ended_early)
+    if not foreign:  # a foreign log's rerun answers these too
+        findings += [f for f in (unfinished_finding(vj), unlogged_finding(vj)) if f]
     alien = install_foreign(br, vj, ij, facts.get("cpu", ""), foreign_verify=bool(foreign)) if ij else []
-    order = install_order(start, ij, br, None if foreign else vj.started) if ij and not alien else ""
+    install_at, first = Placed(), None
     if ij is not None:
-        pair = [] if alien else install_pair(vj, ij, foreign_verify=bool(foreign))
-        findings += install_findings(ij, order, alien, pair)
+        install_at = place_run(br, clocks, (ij.started, ij.ended), None if foreign else vj.started, by_end=True)
+        install_at = Placed(key=install_at.key) if alien else install_at  # another system's run
+        first = None if alien or foreign else install_first(clocks, vj, ij, verify_at, install_at)
+        findings += install_findings(ij, install_at.side, alien, [] if alien else install_pair(vj, ij, first=first))
     findings.sort(key=register_order)
     counters: dict[str, int] = {}
     for f in findings:
@@ -3214,7 +4113,9 @@ def analyze(br: BugReport, vj: VerifyLog, ij: InstallLog | None = None) -> Model
     marks, quiet = timeline(br)
     keywords = keyword_entries(br, note_lines(others))
     m = Model(br, vj, findings, others, marks, quiet, start, verify_sections(vj), facts, [], keywords, [], foreign)
-    m.ij, m.install_foreign, m.install_order = ij, alien, order
+    m.cmdline, m.ij, m.install_foreign, m.install_first = cmdline, ij, alien, first
+    m.clocks, m.verify_at, m.install_at, m.install_order = clocks, verify_at, install_at, install_at.side
+    m.captures = capture_points(m)
     # Each health row holds a check, its result, a detail, and the source.
     m.health = [*verify_health(m), *install_health(m), *gpu_health(m), *hardware_health(m)]
     m.actions = plan_actions(m)
@@ -3307,15 +4208,44 @@ def striped_legend(fig: Figure, handles: Sequence[Any], names: Sequence[str]) ->
     fig.legend(handles=handles, loc="outside lower center", ncol=len(handles), handler_map=keys)
 
 
+@contextlib.contextmanager
+def no_matplotlibrc() -> Generator[None]:
+    """Run the block without MPLBACKEND and out of reach of any matplotlibrc: matplotlib applies both as it loads."""
+    kept, here = {k: os.environ.get(k) for k in ("MPLBACKEND", "MATPLOTLIBRC")}, -1
+    try:
+        with interrupts_deferred():  # a signal waits until all of it is set, and below, until all of it is back
+            os.environ.update(MPLBACKEND="", MATPLOTLIBRC=os.devnull)  # as good as unset, and an empty file
+            with contextlib.suppress(OSError):  # a working directory it cannot search shows matplotlib no file either
+                here = os.open(".", os.O_PATH)  # leads back to a removed directory too, which has no path
+                os.chdir(STATE.chart_dir)  # matplotlib looks in the working directory first
+        yield
+    finally:
+        DEFERRING.append(True)
+        with interrupts_deferred(begun=True):
+            for key, value in kept.items():
+                os.environ.pop(key, None)
+                if value is not None:
+                    os.environ[key] = value
+            if here >= 0:
+                os.fchdir(here)
+                os.close(here)
+
+
 def _mpl() -> ModuleType:
     """Import matplotlib on first use (after the preflight), register the fonts, and apply the house style."""
     if STATE.mpl is not None:
         return STATE.mpl
-    import matplotlib as mpl
+    with no_matplotlibrc():
+        import matplotlib as mpl
 
-    mpl.rcdefaults()  # leaves timezone and date.epoch, which MPL_STYLE sets
-    mpl.use("svg")
-    import matplotlib.pyplot as plt
+    config_dir, names = mpl.get_configdir, vars(mpl)
+    try:
+        names.update(get_configdir=lambda: os.devnull)  # matplotlib.style, loading, looks there for style files
+        mpl.rcdefaults()  # leaves timezone and date.epoch, which MPL_STYLE sets
+        mpl.use("svg")
+        import matplotlib.pyplot as plt
+    finally:
+        names.update(get_configdir=config_dir)  # the block's one call, so a signal comes after it
     from matplotlib import font_manager
 
     fm = font_manager.fontManager
@@ -3408,18 +4338,11 @@ def align_x(figs: Sequence[Figure]) -> None:
 
 
 def capture_points(m: Model) -> dict[str, float]:
-    """Return the capture times as seconds since kernel start, when the kernel start is known."""
-    if not m.kernel_start:
-        return {}
-    start = m.kernel_start[0]
-    out = {}
-    runs = () if m.foreign else (("ry-verify starts", m.vj.started), ("ry-verify ends", m.vj.finished))
-    for label, when in runs:
-        if when:
-            out[label] = (when.replace(tzinfo=None) - start).total_seconds()
-    if m.br.captured:
-        out["bug report"] = (m.br.captured - start).total_seconds()
-    return {k: v for k, v in out.items() if v >= 0}
+    """Return the capture times as seconds since the kernel start, where the logs settle them: Model.clocks."""
+    start, end = (None, None) if m.foreign else m.verify_at[1:3]
+    captured = (m.br.captured - m.clocks.zero).total_seconds() if m.clocks.timed and m.br.captured else None
+    out = {"ry-verify starts": start, "ry-verify ends": None if start is None else end, "bug report": captured}
+    return {k: v for k, v in out.items() if v is not None and v >= 0}
 
 
 BOOT_SPAN = 600.0  # seconds of the ring buffer the boot chart covers at most
@@ -3464,7 +4387,7 @@ def burst_end(m: Model) -> tuple[float, bool] | None:
             break
         end = t
     else:  # dmesg ends first: its last line ends the burst only if the capture comes a pause later
-        capture = capture_points(m).get("bug report")
+        capture = m.captures.get("bug report", inxi_uptime(m.br))
         cut = capture is None or capture - end < BOOT_PAUSE
     return end, cut
 
@@ -3497,7 +4420,7 @@ def boot_axis(m: Model) -> tuple[float, dict[str, float]] | None:
     """Return the boot chart's x range and the capture points it draws, or None when dmesg no longer holds the boot."""
     if (burst := boot_burst(m)) is None:
         return None
-    points, reach = capture_points(m), max(burst, BOOT_MIN_SPAN)  # the chart covers BOOT_MIN_SPAN at least
+    points, reach = m.captures, max(burst, BOOT_MIN_SPAN)  # the chart covers BOOT_MIN_SPAN at least
     captures = {k: v for k, v in points.items() if v <= min(2 * reach, BOOT_SPAN)}
     xmax = min(max([reach, *captures.values()]) * 1.06, BOOT_SPAN)
     if "ry-verify starts" in captures and "ry-verify ends" in points:
@@ -3720,19 +4643,66 @@ UPTIME_WIDE = 150.0  # pt a finding label may take; a wider one names its first 
 Label = tuple[float, str, float, float]  # an uptime label: its tick, text, and left and right edges, in decades
 
 
+def late_times(br: BugReport, stopped: float, stamps: Mapping[str, float]) -> dict[int, float]:
+    """Return the uptime of the dmesg lines past a sleep that stopped its clock, by the journal's stamps, given by text.
+
+    A line has its own stamp or that of the next one with a stamp, less the dmesg time between the two. One before a
+    sleep takes none from past it, nor does one within a sleep, as that clock stops somewhere between entry and exit.
+    """
+    out: dict[int, float] = {}
+    after, asleep = None, False
+    for e in reversed(br.dmesg):
+        if e.no < stopped:
+            break
+        if (entry := SLEEP_LINE.match(text := with_login(e.text))) or SLEEP_EXIT.match(text):
+            after, asleep = None, entry is None
+        elif e.text in stamps:
+            after = e.t, stamps[e.text]
+        if after and not asleep:
+            out[e.no] = after[1] - (after[0] - e.t)
+    return out
+
+
 def uptime_events(m: Model) -> dict[str, float]:
     """Return when each bug-report finding that calls for action first shows, in seconds since kernel start, by ID."""
-    times, start = {e.no: e.t for e in m.br.dmesg}, m.kernel_start[0] if m.kernel_start else None
+    # from the first sleep that stopped dmesg's clock on, its time is no uptime: the journal's stamps alone give one
+    stopped = 0 if m.clocks.lags else next((s.no for s in sleeps(m.br) if s.stops), math.inf)
+    times, (start, half) = {e.no: e.t for e in m.br.dmesg if e.no < stopped}, m.kernel_start or (None, 0.0)
+    lag = 1 + half  # s a stamp can read early: it is cut to the second, and the start is known to ± half
+    current = [e for e in m.br.journal if e.boot == "current"]
     stepped = kernel_step(m.br)  # the current journal's stamps before it keep another clock than the kernel start
+    known = [(e, (e.when - start).total_seconds()) for e in current if start and e.no >= stepped]
+    stamped = {e.no: t for e, t in known if t >= -lag}
+    most = Counter(e.text for e in m.br.dmesg) | Counter(e.text for e in current if e.from_kernel)
+    stamps = {e.text: stamped[e.no] for e in current if e.from_kernel and e.no in stamped and most[e.text] == 1}
+    late = late_times(m.br, stopped, stamps)
+    # the lines without a time: the journal's, but for the kernel's that dmesg holds, and dmesg's that no stamp times
+    whole, twins = holds_boot(m.br), {e.text for e, _ in known if e.from_kernel}
+    copies, held = Counter(e.text for e in m.br.dmesg), set()
+    for e in reversed(current):  # of equal texts, dmesg holds the last ones, as it drops the oldest
+        if e.from_kernel and copies[e.text]:
+            copies[e.text] -= 1
+            held.add(e.no)
+    blind = {e.no for e in current if e.no not in stamped and not (e.from_kernel and (whole or e.no in held))}
+    lost = {e.no for e in m.br.dmesg if e.no not in times and e.no not in late and e.text not in twins}
+    # The journal lists lines as they came, so none is earlier than the kernel messages above it: floor has the latest
+    # time that dmesg gives one of those, by the texts that neither log repeats.
+    once = {e.text: e.t for e in m.br.dmesg if e.no in times and most[e.text] == 1}
+    above = itertools.accumulate((once.get(e.text, -math.inf) if e.from_kernel else -math.inf for e in current), max)
+    floor = dict(zip((e.no for e in current), above, strict=True))
     out = {}
     for f in m.findings:
-        if f.severity == "INFO" or f.key.startswith("verify-"):
-            continue
-        ts = [times[mt.no] for mt in f.matches if mt.stream == "dmesg" and mt.no in times]
-        if start is not None:
-            timed = [mt for mt in f.matches if mt.boot == "current" and mt.when and mt.no >= stepped]
-            ts += [(mt.when - start).total_seconds() for mt in timed if mt.when]
-        if ts := [t for t in ts if t >= 0]:
+        nos = {mt.no for mt in f.matches if mt.stream in ("dmesg", "journal")}
+        head = min((mt.no for mt in f.matches if mt.stream == "dmesg"), default=0)  # its first line in dmesg
+        ts = [times[n] for n in nos if n in times]
+        untimed = any(floor[n] < min(ts, default=math.inf) for n in nos & blind) or (head in lost and not ts)
+        if f.severity == "INFO" or f.key.startswith("verify-") or untimed:
+            continue  # its first line can be one without a time
+        # dmesg's time is exact, but for a drift: a stamp counts only for a line dmesg has lost
+        first = min((t - lag - SLEW - DRIFT * t for t in ts), default=math.inf)
+        ts += [stamped[n] for n in nos if n in stamped and stamped[n] < first]
+        ts += [late[head]] if head in late else []
+        if ts:
             out[f.fid] = max(min(ts), UPTIME_MIN)
     return out
 
@@ -3742,7 +4712,7 @@ UPTIME_MARKERS = {"ry-verify": ("D", 3.8), "bug report": ("s", 4.5)}  # marker a
 
 def uptime_captures(m: Model) -> dict[str, float]:
     """Return the uptime strip's captures in seconds since kernel start: the ry-verify run and the bug report."""
-    points, out = capture_points(m), {}
+    points, out = m.captures, {}
     if (start := points.get("ry-verify starts")) is not None:
         out["ry-verify"] = (start + points.get("ry-verify ends", start)) / 2
     if (capture := points.get("bug report")) is not None:
@@ -3773,7 +4743,20 @@ def strip_phases(phases: Sequence[tuple[str, float, float]]) -> list[tuple[str, 
     return [(name, max(a, UPTIME_MIN), b) for name, a, b in phases if b > UPTIME_MIN]
 
 
-def captures_drop(caps: Sequence[tuple[float, str]], shown: Sequence[tuple[str, float, float]], per: float) -> int:
+def phase_names(
+    shown: Sequence[tuple[str, float, float]], span: tuple[float, float], per: float
+) -> list[tuple[float, str]]:
+    """Return the uptime strip's phase names, as (center in decades, text): under their bars, each clear of the last."""
+    out, clear = [], span[0]  # clear: where a name can start
+    for k, (name, lo, b) in enumerate(shown):
+        rest = sum(text_points(n, CHART_NOTE) + UPTIME_PAD for n, _, _ in shown[k + 1 :]) / per  # the later names' room
+        a, z = label_edges(math.log10(lo * b) / 2, name, (clear, span[1] - rest), per)
+        out.append(((a + z) / 2, name))
+        clear = z + UPTIME_PAD / per
+    return out
+
+
+def captures_drop(caps: Sequence[tuple[float, str]], names: Sequence[tuple[float, str]], per: float) -> int:
     """Return 1 when a capture label would meet a phase name on the row they share under the band, else 0."""
 
     def edges(center: float, text: str) -> tuple[float, float]:
@@ -3781,9 +4764,9 @@ def captures_drop(caps: Sequence[tuple[float, str]], shown: Sequence[tuple[str, 
         half = text_points(text, CHART_NOTE) / per / 2
         return center - half, center + half
 
-    names = [edges(math.log10(lo * b) / 2, name) for name, lo, b in shown]  # a name centers on its bar, in decades
+    taken = [edges(c, t) for c, t in names]
     pad = UPTIME_PAD / per
-    return int(any(a < q + pad and p < b + pad for a, b in (edges(c, t) for c, t in caps) for p, q in names))
+    return int(any(a < q + pad and p < b + pad for a, b in (edges(c, t) for c, t in caps) for p, q in taken))
 
 
 def fig_uptime(m: Model) -> str | None:
@@ -3807,13 +4790,15 @@ def fig_uptime(m: Model) -> str | None:
     span = (math.log10(UPTIME_MIN), math.log10(xmax))
     labels, levels = uptime_labels(events, span, per)
     rows = max(levels, default=-1) + 1
-    caps = capture_labels(marks, span, per)
-    drop = captures_drop(caps, phases, per)  # rows the capture labels stand below the phase names: 0 or 1
+    names, caps = phase_names(phases, span, per), capture_labels(marks, span, per)
+    drop = captures_drop(caps, names, per)  # rows the capture labels stand below the phase names: 0 or 1
     fig.set_size_inches(CW, 0.7 + 0.14 * (rows + drop))
     ax.set_ylim(-1.3 - 0.55 * drop, 0.75 + 0.55 * rows)
-    uptime_phases(fig, ax, phases)
+    uptime_phases(fig, ax, phases, names)
     if marks:
-        ax.plot([phases[-1][2] if phases else UPTIME_MIN, max(marks.values())], [0, 0], color=C_MID, lw=0.9, zorder=1)
+        end, last = phases[-1][2] if phases else UPTIME_MIN, max(marks.values())
+        if last > end:  # a run can end within the band, and be the last capture where no other has a time
+            ax.plot([end, last], [0, 0], color=C_MID, lw=0.9, zorder=1)
         look = {"mfc": "white", "mew": 0.8, "color": C_INK, "ls": "none", "clip_on": False, "zorder": 3}
         for name, x in marks.items():  # unclipped, so a mark at the strip's edge is drawn whole
             marker, size = UPTIME_MARKERS[name]
@@ -3895,11 +4880,13 @@ def stack_labels(labels: Sequence[Label], covers: Sequence[set[int]], pad: float
     return [levels[k] for k in range(len(labels))]
 
 
-def uptime_phases(fig: Figure, ax: Axes, shown: Sequence[tuple[str, float, float]]) -> None:
+def uptime_phases(
+    fig: Figure, ax: Axes, shown: Sequence[tuple[str, float, float]], names: Sequence[tuple[float, str]]
+) -> None:
     """Draw the phases strip_phases() keeps as the uptime strip's band, named below it, in the boot chart's styles."""
-    for name, lo, b in shown:
+    for (name, lo, b), (center, _) in zip(shown, names, strict=True):
         ax.barh(0, b - lo, left=lo, height=UPTIME_BAR, **PHASE_STYLE[name])
-        ax.text(math.sqrt(lo * b), -0.55, name, ha="center", va="top", fontsize=CHART_NOTE)
+        ax.text(10**center, -0.55, name, ha="center", va="top", fontsize=CHART_NOTE)
     per = unit_points(fig, ax)
     for name, lo, b in shown:
         if name in STRIPES:
@@ -3979,9 +4966,10 @@ def after_span(m: Model) -> tuple[float, float] | None:
     return (burst, max(e.t for e in lines)) if lines and burst is not None else None
 
 
-def after_suspends(m: Model) -> list[float]:
-    """Return when the system went to sleep after the boot's burst, by dmesg time, which stops while it sleeps."""
-    return sorted(e.t for e in after_lines(m) if SUSPEND_LINE.match(e.text))
+def after_sleeps(m: Model) -> list[Sleep]:
+    """Return the sleeps of the system after the boot's burst, which the after-boot chart marks at their dmesg time."""
+    burst = boot_burst(m)
+    return [] if burst is None else [s for s in sleeps(m.br) if s.t > burst]
 
 
 def fig_after(m: Model) -> str | None:
@@ -3994,10 +4982,11 @@ def fig_after(m: Model) -> str | None:
     rows = [(name, [e.t / div for e in group if e.no in after]) for name, group in subsystem_lines(m.br).items()]
     rows = [(name, times) for name, times in rows if times][::-1]  # the first subsystem on top
     fig, ax = plt.subplots(figsize=(CW, fig_height(0.7, 0.2, len(rows))), layout="constrained")
-    for t in after_suspends(m):
-        ax.axvline(t / div, color=C_DARK, lw=0.8, ls=(0, (3, 2)), zorder=1)
+    slept = [sleep.t / div for sleep in after_sleeps(m)]
     lo, hi = span[0] / div, span[1] / div
-    limit = tick_limit([len(times) for _, times in rows])
+    limit = tick_limit([len(slept), *(len(times) for _, times in rows)])
+    for x in tick_positions(slept, lo, hi, limit):
+        ax.axvline(x, color=C_DARK, lw=0.8, ls=(0, (3, 2)), zorder=1)
     for y, (_name, times) in enumerate(rows):
         ticks = tick_positions(times, lo, hi, limit)
         ax.plot(ticks, [y] * len(ticks), marker="|", ms=7, mew=1.0, ls="none", color=C_INK)
@@ -4038,14 +5027,20 @@ def journal_timeline_rows(m: Model) -> list[tuple[str, list[dt.datetime], list[d
     return rows
 
 
-JOURNAL_BARS = 60  # most bars a journal timeline panel draws, unless even day-wide bars take more: then those
+JOURNAL_BARS = 60  # most bars a journal timeline panel draws, unless even day-wide bars take more: then up to TICKS
 JOURNAL_LOG = 20  # entries in the fullest bar from which the activity bars take a log scale; below, a linear one
+DATE_PAD = 3.0  # pt kept clear between two dates on a panel's wall-clock axis, and between its label and the date
 JOURNAL_WIDTHS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400)  # s
 
 
 def journal_bin(first: float, last: float) -> int:
-    """Return a journal panel's bar width in seconds: the narrowest that draws at most JOURNAL_BARS bars, else a day."""
-    return next((w for w in JOURNAL_WIDTHS if last // w - first // w < JOURNAL_BARS), JOURNAL_WIDTHS[-1])
+    """Return a journal panel's bar width in seconds: the narrowest that draws at most JOURNAL_BARS bars, else days.
+
+    That is one day, or as many as keep the bars to TICKS.
+    """
+    day = JOURNAL_WIDTHS[-1]
+    days = (w for w in itertools.count(day, day) if last // w - first // w < TICKS)
+    return next((w for w in JOURNAL_WIDTHS if last // w - first // w < JOURNAL_BARS), 0) or next(days)
 
 
 def width_text(seconds: float) -> str:
@@ -4066,7 +5061,9 @@ def journal_times(m: Model, boot: str) -> tuple[list[dt.datetime], dt.datetime |
     """Return a boot's journal entry times and its panel's clock: the kernel start, or None for the wall clock."""
     # A clock stepped during the boot left the stamps before the step on another clock than the kernel start's.
     start = m.kernel_start[0] if boot == "current" and m.kernel_start and not kernel_step(m.br) else None
-    return [e.when for e in m.br.journal if e.boot == boot], start
+    times = [e.when for e in m.br.journal if e.boot == boot]
+    # No entry precedes its kernel start: a stamp before the estimate, as stamps are cut to the second, reads as it.
+    return ([max(t, start) for t in times] if start else times), start
 
 
 def journal_unit(m: Model, boot: str) -> tuple[float, str] | None:
@@ -4089,7 +5086,9 @@ def journal_bars(times: Sequence[dt.datetime], start: dt.datetime | None) -> tup
     return [(base + dt.timedelta(seconds=(k + 0.5) * width), n) for k, n in sorted(counts.items())], width
 
 
-def journal_axis(ax: Axes, xs: Sequence[Any], width: int, unit: tuple[float, str] | None) -> None:
+def journal_axis(
+    ax: Axes, xs: Sequence[Any], width: int, unit: tuple[float, str] | None, *, dated: bool = True
+) -> None:
     """Label a panel's time axis; a span under two bars (a minute at least on the wall clock) widens by one a side."""
     import matplotlib.dates as mdates
 
@@ -4102,34 +5101,53 @@ def journal_axis(ax: Axes, xs: Sequence[Any], width: int, unit: tuple[float, str
         return
     loc = mdates.AutoDateLocator(minticks=3, maxticks=7)
     ax.xaxis.set_major_locator(loc)
-    ax.xaxis.set_major_formatter(day_formatter(loc))
+    ax.xaxis.set_major_formatter(day_formatter(ax, loc, dated=dated))
     pad = dt.timedelta(seconds=max(width, 60))
     if max(xs) - min(xs) < 2 * pad:
         ax.set_xlim(min(xs) - pad, max(xs) + pad)
     ax.set_xlabel("Wall clock (local)")
 
 
-def day_formatter(loc: AutoDateLocator) -> ConciseDateFormatter:
+def day_formatter(ax: Axes, loc: AutoDateLocator, *, dated: bool = True) -> ConciseDateFormatter:
     """Return the wall-clock tick formatter: ConciseDateFormatter in the house formats, with midnight dated."""
     import matplotlib.dates as mdates
 
     class DayFormatter(mdates.ConciseDateFormatter):
-        """ConciseDateFormatter that labels a midnight with its date on minute and second ticks as well."""
+        """ConciseDateFormatter that also dates a midnight on minute and second ticks and keeps dates apart."""
 
         def format_ticks(self, values: Any) -> list[str]:  # noqa: ANN401  # the stubs type values as ArrayLike
-            """Return the tick labels, a midnight that would read as a time reading as its date."""
+            """Return the tick labels: a midnight reads as its date, a date that would meet another is blank."""
             labels = super().format_ticks(values)
             whens = [mdates.num2date(v) for v in values]
-            return [
+            labels = [
                 f"{w:%m-%d}" if ":" in label and (w.hour, w.minute, w.second, w.microsecond) == (0, 0, 0, 0) else label
                 for w, label in zip(whens, labels, strict=True)
             ]
+            # A month's date is wider than a day's, and ticks every 2 or 4 days start over on each 1st, nearer the day
+            # before than a step: each 1st keeps its date, then the others do, in order, where they have room.
+            at = ax.transData.transform([(v, 0) for v in values])[:, 0] * 72 / ax.figure.dpi  # each tick's place, in pt
+            dates, size = [k for k, label in enumerate(labels) if ":" not in label], MPL_STYLE["font.size"]
+            shown: list[int] = []
+            for k in sorted(dates, key=lambda k: (whens[k].day != 1, k)):
+                if all(abs(at[k] - at[j]) >= text_points(labels[k] + labels[j], size) / 2 + DATE_PAD for j in shown):
+                    shown.append(k)
+                else:
+                    labels[k] = ""
+            return labels
 
+        def get_offset(self) -> str:
+            """Return the date the ticks share, or only its day, as they give the time too, or "" to clear the label."""
+            label = text_points(ax.get_xlabel(), MPL_STYLE["axes.labelsize"])
+            free = (ax.bbox.width * 72 / ax.figure.dpi - label) / 2 - DATE_PAD  # pt beside the label, which is centered
+            date, size = super().get_offset(), MPL_STYLE["font.size"]
+            return next((text for text in (date, date.partition(" ")[0]) if text_points(text, size) <= free), "")
+
+    year, month, day = ("%Y", "%Y-%m", "%Y-%m-%d") if dated else ("%m-%d",) * 3  # an undated one's year is not known
     return DayFormatter(
         loc,
-        formats=["%Y", "%Y-%m", "%m-%d", "%H:%M", "%H:%M", "%H:%M:%S"],
-        zero_formats=["", "%Y", "%Y-%m", "%m-%d", "%H:%M", "%H:%M"],
-        offset_formats=["", "%Y", "%Y-%m", "%Y-%m-%d", "%Y-%m-%d", "%Y-%m-%d %H:%M"],
+        formats=[year, month, "%m-%d", "%H:%M", "%H:%M", "%H:%M:%S"],
+        zero_formats=["", year, month, "%m-%d", "%H:%M", "%H:%M"],
+        offset_formats=["", *((year, month) if dated else ("", "")), day, day, f"{day} %H:%M"],
     )
 
 
@@ -4156,17 +5174,19 @@ def fig_journal(m: Model) -> str | None:
         xs = [x / scale for x, _ in bars] if unit else [x for x, _ in bars]
         hist = axs[0][col]
         hist.bar(xs, [n for _, n in bars], width=width / scale * BAR_FILL, color=C_DARK)
-        hist.set_title(f"{boot.capitalize()} boot ({plural(len(times), 'entry', 'entries')})")
+        lost = f"; {plural(unread, 'line')} unread" if (unread := unread_lines(m, boot)) else ""
+        sep = "\n" if lost and len(boots) > 1 else " "  # beside the other panel, the longer title takes two lines
+        hist.set_title(f"{boot.capitalize()} boot{sep}({plural(len(times), 'entry', 'entries')}{lost})")
         peak = max([peak, *(n for _, n in bars)])
         clean(hist)
         if rows:
             ticks = axs[1][col]
             for level, row in zip(y, rows, strict=True):
                 if marks := tick_times(row[1] if boot == "current" else row[2], limit):
-                    at = [(t - start).total_seconds() / scale for t in marks] if start else marks
+                    at = [max((t - start).total_seconds(), 0.0) / scale for t in marks] if start else marks
                     ticks.plot(at, [level] * len(at), marker="|", ms=7, mew=1.2, ls="none", color=C_INK)
             clean(ticks)
-        journal_axis(axs[-1][col], xs, width, unit)
+        journal_axis(axs[-1][col], xs, width, unit, dated=m.br.dated)
     journal_scale(axs[0][0], peak)
     if rows:
         axs[1][0].set_yticks(y, [r[0] for r in rows])
@@ -4220,7 +5240,7 @@ ROW_HINTS = 3  # hints a ry-verify failure's row carries, so it fits a page; the
 NOTE_ROWS = UNIT_ROWS = 40  # rows the ry-verify notes and the unit failures tables list; a last row counts the rest
 PROCESS_ROWS = 20  # journal processes the process table lists; one more row counts the rest
 VERIFY_SECTIONS = 40  # sections the ry-verify chart draws and the failures tables list; the rest are counted
-HOLD_ROWS = 2  # data rows a page split leaves on each side of a table; fewer, and the table moves whole
+HOLD_ROWS = 2  # data rows a page split leaves on each side of a table, or it moves whole; one where no page fits that
 WHOLE_TABLE = 220.0  # pt; a table no taller than this moves to the next page whole instead of splitting
 SECTION_ROOM = 160.0  # pt a section or appendix needs left on a page to start there
 COVER_TOP = 58  # pt from the page top to the cover's frame: its label row and rule above
@@ -4262,7 +5282,8 @@ sty_h2 = style("h2", fontName="Plex-SB", fontSize=10.6, leading=14, spaceBefore=
 sty_table_title = style("ttl", fontName="Plex-SB", fontSize=8.1, leading=10.8)
 sty_caption = style("cap", fontName="Plex-It", fontSize=7.5, leading=10, textColor=MUTE, spaceBefore=3, spaceAfter=11)
 sty_cover_caption = style("ccap", parent=sty_caption, spaceAfter=0)
-sty_th = style("th", fontName="PlexC-SB", fontSize=7.6, leading=9.5, textColor=WHITE)  # on the navy header row
+TH_FONT, TH_SIZE = "PlexC-SB", 7.6  # the face and size of a table's header row
+sty_th = style("th", fontName=TH_FONT, fontSize=TH_SIZE, leading=9.5, textColor=WHITE)  # on the navy header row
 sty_th_right = style("th-right", parent=sty_th, alignment=TA_RIGHT)
 TD_FONT, TD_SIZE, TD_LEADING = "PlexC", 7.8, 9.9  # the face, size, and leading of table cells
 sty_td = style("td", fontName=TD_FONT, fontSize=TD_SIZE, leading=TD_LEADING)
@@ -4356,25 +5377,39 @@ def lit(text: object) -> str:
     return str(text).translate(LITERAL)
 
 
-def esc(text: str) -> str:
-    """Escape text for a Paragraph; U+FFFD switches to Plex Sans, as the condensed faces have no glyph for it."""
-    return escape(text).replace(FFFD, f'<font name="Plex">{FFFD}</font>')
+def stand_ins(text: str, font: str) -> dict[int, tuple[str, str]]:
+    """Return how each character of text that font lacks is set, as (character, face): in Plex Sans, else as U+FFFD."""
+    if text.isascii():
+        return {}
+    own, sans = (pdfmetrics.getFont(f).face.charToGlyph for f in (font, "Plex"))
+    # neither white space, which a Paragraph sets as a space, nor lit()'s characters, which fmt() turns back, are lost
+    lost = {c for c in text if not (ord(c) in own or ord(c) in UNLITERAL or c.isspace())}
+    mark = (FFFD, font if ord(FFFD) in own else "Plex")
+    return {ord(c): (c, "Plex") if ord(c) in sans else mark for c in lost}
+
+
+def esc(text: str, font: str = TD_FONT) -> str:
+    """Escape text for a Paragraph in font, by default a table cell's; stand_ins() says how what it lacks is set."""
+    shown = {k: f'<font name="{face}">{c}</font>' for k, (c, face) in stand_ins(text, font).items()}
+    return escape(text).translate(shown)
 
 
 def mono_esc(text: str, size: float) -> str:
-    """Escape a monospace line of size for a Paragraph; U+FFFD fills one 0.6 em cell, as a spacing character does."""
-    out = escape(text)
-    if FFFD not in out or ord(FFFD) in pdfmetrics.getFont("PlexM").face.charToGlyph:
-        return out
-    fitted = size * MONO_ADVANCE / stringWidth(FFFD, "Plex", 1)
-    return out.replace(FFFD, f'<font name="Plex" size="{fitted:.3f}">{FFFD}</font>')
+    """Escape a monospace line of size for a Paragraph; a stand-in takes at most the 0.6 em cell the lines count."""
+    shown = {}
+    for k, (c, face) in stand_ins(text, "PlexM").items():
+        fitted = size * MONO_ADVANCE / max(stringWidth(c, face, 1), MONO_ADVANCE)
+        shown[k] = f'<font name="{face}" size="{fitted:.3f}">{c}</font>'
+    return escape(text).translate(shown)
 
 
 def fmt(text: str, st: ParagraphStyle | None = None) -> str:
     """Escape text for a Paragraph and apply the house markup: `code`, **bold**, {p:key} links, {s:key} names."""
-    out = esc(text)
-    mono_size = getattr(st, "fontSize", 9) - 0.7  # 9 without a style
-    out = re.sub(r"`([^`]+)`", lambda m: f'<font name="PlexM" size="{mono_size:.1f}">{m.group(1)}</font>', out)
+    font, mono_size = getattr(st, "fontName", "Plex"), getattr(st, "fontSize", 9) - 0.7  # Plex 9 without a style
+    out = "".join(  # the split leaves the code spans at the odd places
+        f'<font name="PlexM" size="{mono_size:.1f}">{mono_esc(p, mono_size)}</font>' if i % 2 else esc(p, font)
+        for i, p in enumerate(re.split(r"`([^`]+)`", text))
+    )
     out = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", out)
     out = SEC_KEYS.sub(lambda m: section_ref(m.group(1)), out)  # an unknown key raises
     return REF_KEYS.sub(lambda m: pref(m.group(1)), out).translate(UNLITERAL)
@@ -4385,8 +5420,8 @@ def line_cut(text: str, limit: int) -> tuple[int, int]:
     cut = text.rfind(" ", len(text) - len(text.lstrip(" ")) + 1, limit + 1)
     if cut > 0:
         return cut, cut + 1
-    cut = max(text.rfind(c, 0, limit) for c in "/,;:=&") + 1
-    cut = cut if cut > limit // 3 else limit
+    ends = (max(text.rfind(c, 0, limit) for c in marks) + 1 for marks in ("–", "/,;:=&"))  # a range's dash first
+    cut = next((end for end in ends if end > limit // 3), limit)
     return cut, cut
 
 
@@ -4410,14 +5445,15 @@ def mono_markup(text: str, width: float, size: float) -> str:
 
 def fit_markup(text: str, width: float, font: str, size: float) -> str:
     """Return plain text escaped for a Paragraph line of its own, broken by line_cut() when a word is too wide."""
-    room = width - 0.5
+    room, shown = width - 0.5, stand_ins(text, font)
 
     def wide(part: str) -> float:
-        """Return part's width as esc() sets it: U+FFFD in Plex Sans, the rest in font."""
-        return stringWidth(part.replace(FFFD, ""), font, size) + part.count(FFFD) * stringWidth(FFFD, "Plex", size)
+        """Return part's width as esc() sets it: a stand-in in its face, the rest in font."""
+        own = stringWidth(part.translate(dict.fromkeys(shown)), font, size)
+        return own + sum(stringWidth(*shown[ord(c)], size) for c in part if ord(c) in shown)
 
     if all(wide(word) <= room for word in text.split(" ")):  # where line_cut() breaks
-        return esc(text)
+        return esc(text, font)
     lines = []
     while wide(text) > room:
         fits = sum(1 for w in itertools.accumulate(wide(c) for c in text) if w <= room)
@@ -4425,7 +5461,7 @@ def fit_markup(text: str, width: float, font: str, size: float) -> str:
         lines.append(text[:end])
         text = text[start:]
     lines.append(text)
-    return "<br/>".join(esc(line) for line in lines)
+    return "<br/>".join(esc(line, font) for line in lines)
 
 
 UNIT_SPACE = re.compile(r"(?<=\d) (?=(?:ms|s|min|h)\b)")  # the space between a number and its time unit
@@ -4632,10 +5668,11 @@ Cell = tuple[int, int]
 
 
 class HouseTable(Table):
-    """A Table that moves whole when short, and otherwise splits leaving at least HOLD_ROWS data rows per side."""
+    """A Table that moves whole when short, and otherwise splits leaving HOLD_ROWS data rows per side if a page can."""
 
     rest: Callable[[int], Flowable] | None = None  # a grouped table's data rows from an index on, as a new table
     body = 1  # rows above the first data row: the header, and the title row when there is one
+    above = 0.0  # pt that the headings kept with the table take above it, which HeadingGroup sets
 
     def split(self, availWidth: float, availHeight: float) -> list[Flowable]:  # noqa: N803
         """Return the parts, or none for a table short enough to move to the next page whole."""
@@ -4643,8 +5680,12 @@ class HouseTable(Table):
             return []
         repeat = self.repeatRows  # a count, or the indexes of the rows to repeat
         held = max(repeat) + 1 if isinstance(repeat, (tuple, list)) else repeat
-        self._rowSplitRange = (held + HOLD_ROWS, -HOLD_ROWS)
-        parts = super().split(availWidth, availHeight)
+        parts: list[Flowable] = []
+        for hold in range(HOLD_ROWS, 0, -1):  # fewer rows only where a whole page has no room for the split either
+            self._rowSplitRange = (held + hold, -hold)
+            parts = super().split(availWidth, availHeight)
+            if parts or super().split(availWidth, PH - TOPM - BOTM - self.above):
+                break
         if len(parts) == 2 and self.rest is not None and isinstance(parts[0], Table):
             parts[1] = self.rest(len(parts[0]._cellvalues) - self.body)
         return parts
@@ -4659,7 +5700,8 @@ class HeadingGroup(KeepTogether):
             self.wrap(aW, aH)
         last = self._content[-1]
         if aH < self._H and isinstance(last, HouseTable):
-            room = aH - (self._H - last.wrap(aW, aH)[1]) - 2  # below the headings and the table's space before
+            last.above = self._H - last.wrap(aW, aH)[1]  # the headings and the table's space before
+            room = aH - last.above - 2
             if room > 0 and last.split(aW, room):
                 return list(self._content)
         return super().split(aW, aH)
@@ -4674,7 +5716,25 @@ def cell(value: object, column: int, mono_cols: Sequence[int], right: Sequence[i
     text, st = str(value), sty_td_right if column in right else sty_td
     if HOUSE_MARKUP.search(text):
         return Paragraph(fmt(text, sty_td), st)
+    text = prose(text) if column in right else text  # a time with its unit, as number_widths() measures it
     return Paragraph(fit_markup(text.translate(UNLITERAL), width - CELL_PAD, TD_FONT, TD_SIZE), st)
+
+
+def number_widths(rows: Sequence[Sequence[object]], widths: Sequence[float], right: Sequence[int]) -> list[float]:
+    """Return a table's column widths: a right-aligned one grows to its widest number, out of the widest one of text.
+
+    A column that holds a flowable or a list gives nothing: the caller may have broken its lines for its width.
+    """
+    out = list(widths)
+    texts = [[str(row[j]) for row in rows if not isinstance(row[j], (Flowable, list))] for j in range(len(out))]
+    givers = [j for j, column in enumerate(texts) if j not in right and len(column) == len(rows)]
+    for j in right:  # a line can end at a space, but for the one before a time's unit, and after a span's dash
+        numbers = [n for text in texts[j] if not HOUSE_MARKUP.search(text) for n in re.split(r" |(?<=–)", prose(text))]
+        need = max((stringWidth(n, TD_FONT, TD_SIZE) for n in numbers), default=0.0) + CELL_PAD + 1
+        if givers and need > out[j]:
+            out[max(givers, key=out.__getitem__)] -= need - out[j]
+            out[j] = need
+    return out
 
 
 def table(
@@ -4687,8 +5747,12 @@ def table(
     check_table(title or "untitled table", head, rows, widths)
     if not rows:
         rows = [["—", *[""] * (len(head) - 1)]]
+    widths = number_widths(rows, widths, right)
     data: list[list[object]] = [
-        [Paragraph(fmt(h, sty_th), sty_th_right if j in right else sty_th) for j, h in enumerate(head)]
+        [
+            Paragraph(fit_markup(h, widths[j] - CELL_PAD, TH_FONT, TH_SIZE), sty_th_right if j in right else sty_th)
+            for j, h in enumerate(head)
+        ]
     ]
     data += [[cell(value, j, mono, right, widths[j]) for j, value in enumerate(row)] for row in rows]
     first = 0  # the header row
@@ -4912,13 +5976,16 @@ def svg_drawing(name: str) -> Drawing:
 
     caps = {k: v for k in ("MAX_USE_EXPANSIONS", "MAX_USE_CLONED_ELEMENTS") if (v := vars(svglib).get(k)) is not None}
     heard, logger = ConverterLog(), logging.getLogger("svglib")
-    logger.addHandler(heard)
     try:
+        logger.addHandler(heard)
         vars(svglib).update(MAX_USE_EXPANSIONS=sys.maxsize, MAX_USE_CLONED_ELEMENTS=sys.maxsize)
-        drawing = svglib.svg2rlg(str(STATE.chart_dir / f"{name}.svg"))
+        chart = STATE.chart_dir / f"{name}.svg"
+        drawing = svglib.svg2rlg(io.BytesIO(chart.read_bytes()))  # lxml takes no path that is not UTF-8
     finally:
-        logger.removeHandler(heard)
-        vars(svglib).update(caps)  # a program that imported the script keeps svglib's own <use> caps
+        DEFERRING.append(True)
+        with interrupts_deferred(begun=True):
+            logger.removeHandler(heard)
+            vars(svglib).update(caps)  # a program that imported the script keeps svglib's own <use> caps
     errors = [r.getMessage() for r in heard.records if r.levelno >= logging.ERROR]
     STATE.figure_notes.update(f"{name}.svg: {r.getMessage()}" for r in heard.records if r.levelno < logging.ERROR)
     unread = drawing is None or min(drawing.width, drawing.height) <= 0
@@ -4948,7 +6015,8 @@ def cover_strip(m: Model) -> list[Flowable]:
     drawn = [what for what, shown in parts if shown]
     caption = f"Uptime: {series(drawn)}; seconds since kernel start on a log scale."
     acting = [f.fid for f in m.findings if f.severity != "INFO" and not f.key.startswith(("verify-", "install-"))]
-    if left := [fid for fid in acting if fid not in events]:  # inxi's, the previous boot's, or unpaired journal ones
+    # inxi's, the previous boot's, and those whose first line can be one without a time
+    if left := [fid for fid in acting if fid not in events]:
         caption += f" Without a time since kernel start, the strip leaves out {id_ranges(left)}."
     return [Spacer(1, 10), svg_drawing(name), Paragraph(fmt(prose(caption), sty_caption), sty_cover_caption)]
 
@@ -5007,23 +6075,30 @@ def verify_run_text(m: Model) -> str:
     return f"{name}: {counts} ({'interrupted, ' if vj.interrupted else ''}{vj.status[1]}{extra})"
 
 
+def unread_logs(m: Model) -> str:
+    """Return what the report could not read of the bug report, as sentences that open others; "" for nothing."""
+    logs = (("dmesg", m.br.dmesg_unparsed), ("journal", m.br.journal_unparsed))
+    lost = [plural(len(lines), f"{log} line") for log, lines in logs if lines]
+    said = "" if m.br.dmesg or m.br.dmesg_unparsed else "The bug report holds no dmesg line. "
+    # a file cut short lacks what follows dmesg from some section on, and can have lost lines of the one it ends in
+    cut = [SECTION_LABELS[k] for k in ("journal-current", "journal-previous", "packages") if k not in m.br.sections]
+    said += f"The bug report lacks its {series(cut)}. " if cut else ""
+    said += f"The parser left out {plural(len(m.br.repeats), 'later section')}. " if m.br.repeats else ""
+    return said + (f"The parser could not read {series(lost)}. " if lost else "")
+
+
 def verdict(m: Model) -> tuple[str, str]:
     """Return the cover verdict: a head line and a summary, both from the model."""
-    c = severity_counts(m)
-    shown, gen = (0, 0) if m.foreign else generator_failures(m.vj)  # a GEN_FAIL record is a finding already
-    low = ""
-    if c["HIGH"] or c["MED"] or gen:
-        n, parts = c["HIGH"] + c["MED"], []
-        if n:
-            levels = " and ".join(f"{c[k]:,} {k}" for k in ("HIGH", "MED") if c[k])
-            parts.append(f"{levels} finding{'s' if n != 1 else ''}")
-        if gen:
-            parts.append(f"ry-verify logged {gen:,} {'more ' if shown else ''}GEN_FAIL")
-        head = f"Attention — {'; '.join(parts)}."
+    c, low, lost = severity_counts(m), "", unread_logs(m)
+    if n := c["HIGH"] + c["MED"]:
+        levels = " and ".join(f"{c[k]:,} {k}" for k in ("HIGH", "MED") if c[k])
+        head = f"Attention — {levels} finding{'s' if n != 1 else ''}."
+        if more := c["LOW"]:
+            low = f"Another {more:,} LOW findings need action" if more > 1 else "Another LOW finding needs action"
+    elif lost:  # a log not read in full gets no verdict of health
+        head = "No HIGH, MED, or LOW findings in the lines read."
         if c["LOW"]:
-            lead = "Another" if n else "Also,"  # a head naming GEN_FAIL alone names no finding for "Another" to follow
-            one = "Another LOW finding" if n else "Also, a LOW finding"
-            low = f"{lead} {c['LOW']:,} LOW findings need action" if c["LOW"] > 1 else f"{one} needs action"
+            head = f"No HIGH or MED findings in the lines read; {plural(c['LOW'], 'LOW finding')} to act on."
     elif c["LOW"]:
         head = f"Healthy, with {plural(c['LOW'], 'LOW finding')} to act on."
     else:
@@ -5038,7 +6113,7 @@ def verdict(m: Model) -> tuple[str, str]:
         new = sum(1 for k, v in changes(m).items() if v == "new" and k in acting)
         since = f" Since {compare_day(m)}: {new:,} new, {len(resolved(m)):,} resolved."
     runs = f"{verify_run_text(m)}.{verify_target(m)}{install_text(m)}"
-    return head, (f"{findings}. " if findings else "") + f"{runs}{since}"
+    return head, lost + (f"{findings}. " if findings else "") + f"{runs}{since}"
 
 
 def install_text(m: Model) -> str:
@@ -5131,9 +6206,8 @@ def kpi_strip(m: Model) -> Table:
         ("LOGS", [("DMESG", len(m.br.dmesg)), ("JOURNAL", len(m.br.journal))]),
         ("RY-VERIFY", [("FAIL", t["fail"]), ("WARN", t["warn"]), ("GEN_FAIL", t["gen_fail"])]),
     )
-    if (ij := m.ij) is not None:  # the run summary's rows that call for a look, else the FAIL and WARN it counted
-        seen = ij.tally if ij.rows else ij.counts
-        groups += (("RY-INSTALL", [(k, seen[k]) for k in ("FAIL", "WARN", "DEFER")]),)
+    if (ij := m.ij) is not None:  # the results that call for a look
+        groups += (("RY-INSTALL", [(k, ij.results[k]) for k in ("FAIL", "WARN", "DEFER")]),)
     items = [i for _, g in groups for i in g]
     unread = {"DMESG": not m.br.dmesg and bool(m.br.dmesg_unparsed)}  # a log of which no line could be read
     unread["JOURNAL"] = not m.br.journal and bool(m.br.journal_unparsed)
@@ -5193,7 +6267,9 @@ def tile_rows(m: Model) -> list[tuple[str, str, str]]:
     else:
         current = [fid for boot, fid in failed if boot == "current"]
         owners = ", ".join(sorted(dict.fromkeys(fid for fid in current if fid), key=id_order))
-        tiles.append(("unit failures", f"{len(current):,}", f"current boot · {owners}" if owners else "current boot"))
+        lost = f"; {plural(n, 'line')} unread" if (n := unread_lines(m, "current")) else ""
+        detail = f"current boot{lost}{f' · {owners}' if owners else ''}"  # the IDs last, as a cut takes the end
+        tiles.append(("unit failures", f"{len(current):,}", detail))
     if "vram" in d:
         gtt = f"VRAM · GTT {int(d['gtt']):,} MiB" if "gtt" in d else "VRAM"
         tiles.append(("GPU memory", f"{int(d['vram']):,} MiB", gtt))
@@ -5202,11 +6278,14 @@ def tile_rows(m: Model) -> list[tuple[str, str, str]]:
     return tiles
 
 
+TILE_CLIP = 52  # characters of a tile's detail: two lines where five tiles share the page's width
+
+
 def health_tiles(m: Model) -> Table:
     """Return the cover's health tiles, on the sheet; there are always at least the error-class and unit tiles."""
     cells = [
         [Paragraph(escape(c.upper()), sty_sheet_label), Paragraph(escape(r), sty_tile_value),
-         Paragraph(esc(prose(clip(e, 44))), sty_tile_detail)] for c, r, e in tile_rows(m)
+         Paragraph(esc(prose(clip(e, TILE_CLIP))), sty_tile_detail)] for c, r, e in tile_rows(m)
     ]  # fmt: skip
     tiles = Table([cells], colWidths=[FW / len(cells)] * len(cells))
     commands = [
@@ -5255,13 +6334,13 @@ READING_GUIDE = (
     "**Cur., Prev.** — a finding's journal entries in the current and the previous boot.",
 )
 SEVERITY_SCALE = (
-    ("HIGH", "Data loss, crashes, hardware at risk, or a broken function."),
-    ("MED", "Degraded function, a failed ry-verify check or ry-install step, or a kernel taint."),
+    ("HIGH", "Data loss, a kernel fault, hardware at risk, or a broken function."),
+    ("MED", "Degraded function, a crash or reset, a failed ry-verify check or ry-install step, or a kernel taint."),
     ("LOW", "Limited or conditional impact; a quick action clears it."),
     ("INFO", "Explained and harmless."),
-    ("WATCH", "A limit or link state to watch; not a finding."),
+    ("WATCH", "A limit, a link state, or a sign to watch; not a finding."),
     ("SETTING", "A configuration choice the logs show; not a finding."),
-    ("NOTE", "Boilerplate, or a call trace under a finding's event; neither a finding nor a keyword line."),
+    ("NOTE", "Boilerplate, or a call trace under a known event; neither a finding nor a keyword line."),
 )
 
 
@@ -5353,19 +6432,19 @@ def _story_cover(m: Model) -> list[Flowable]:
     ]
 
 
-def journal_span(entries: Sequence[JournalEntry]) -> str:
+def journal_span(br: BugReport, entries: Sequence[JournalEntry]) -> str:
     """Return the wall-clock span of journal entries, as clock_span() writes it."""
     # Its end comes after the clock last went back by more than a minute: the stamps before ran ahead (clock_step()).
     stepped = clock_step(entries)
-    return clock_span(min(e.when for e in entries), max(e.when for e in entries if e.no >= stepped))
+    return clock_span(min(e.when for e in entries), max(e.when for e in entries if e.no >= stepped), br.day)
 
 
-def clock_span(first: dt.datetime, last: dt.datetime) -> str:
+def clock_span(first: dt.datetime, last: dt.datetime, day: str = "%Y-%m-%d") -> str:
     """Return a wall-clock span to the second: one time when both ends read alike, the end's date only if it differs."""
-    start = f"{first:%Y-%m-%d %H:%M:%S}"
-    if f"{last:%Y-%m-%d %H:%M:%S}" == start:
+    start = f"{first:{day} %H:%M:%S}"
+    if f"{last:{day} %H:%M:%S}" == start:
         return start
-    end = f"{last:%H:%M:%S}" if last.date() == first.date() else f"{last:%Y-%m-%d %H:%M:%S}"
+    end = f"{last:%H:%M:%S}" if last.date() == first.date() else f"{last:{day} %H:%M:%S}"
     return f"{start} – {end}"
 
 
@@ -5375,7 +6454,8 @@ def key_facts(m: Model) -> list[str]:
     gpu = re.sub(r"^Advanced Micro Devices \[AMD(?:/ATI)?\]", "AMD", f.get("gpu", ""))  # inxi's PCI vendor name
     hardware = [f.get("machine", ""), f"CPU {f['cpu']}" if "cpu" in f else "", f"GPU {gpu}" if gpu else ""]
     hw = "; ".join(lit(x) for x in hardware if x)
-    missing = "not stated in the inxi block" if m.br.inxi else "inxi block not found"
+    missing = "inxi lists nothing" if "inxi" in m.br.sections else "inxi block not found"
+    missing = "not stated in the inxi block" if m.br.inxi else missing
     out = [f"Hardware: {hw or missing}."]
     software = [
         f"kernel {f['kernel']}" if "kernel" in f else "", f.get("desktop", ""),
@@ -5387,7 +6467,7 @@ def key_facts(m: Model) -> list[str]:
     cur = sum(1 for e in m.br.journal if e.boot == "current")
     prev = [e for e in m.br.journal if e.boot == "previous"]
     if m.br.journal:
-        span, unread = f" ({journal_span(prev)})" if prev else "", unread_boots(m)
+        span, unread = f" ({journal_span(m.br, prev)})" if prev else "", unread_boots(m)
         if "current" in unread:
             journal = (
                 f"the current boot not read, {plural(len(prev), 'journal entry', 'journal entries')} in the previous"
@@ -5425,7 +6505,8 @@ def verify_fact(m: Model) -> str:
     result += "".join(f"; its {i.phase} phase stopped before its checks (VJ {i.no})" for i in vj.phase_stops)
     ryv = f"ry-verify {lit(vj.meta('version'))}: profile {lit(vj.meta('profile'))}, mode {lit(vj.meta('mode'))}; "
     ryv += result + "".join(f"; {reason.fact}" for reason in m.foreign)
-    if preamble := [i for i in vj.items if i.phase == "preamble" and i.counted in ("FAIL", "WARN")]:
+    preamble = [i for i in vj.items if i.phase == "preamble" and i.counted in ("FAIL", "WARN")]
+    if preamble and preamble != [vj.stopped]:  # not a startup gate's ERR alone, which the result names
         logged = Counter(i.status for i in preamble)
         counts = ", ".join(f"{logged[s]:,} {s}" for s in ("FAIL", "ERR", "WARN") if logged[s])
         ryv += f"; preamble: {counts} (VJ {ranges([i.no for i in preamble], LINE_RUNS)}, {{s:sub-8.2}})"
@@ -5433,7 +6514,7 @@ def verify_fact(m: Model) -> str:
 
 
 def install_fact(m: Model, ij: InstallLog) -> str:
-    """Return the ry-install key fact: version, profile, mode, verdict, the rows per result, and when it ended."""
+    """Return the ry-install key fact: version, profile, mode, verdict, results, and when it ended."""
     verdict_, exit_ = ij.status
     text = f"ry-install {lit(ij.meta('version'))}: profile {lit(ij.meta('profile'))}, mode {lit(ij.meta('mode'))}; "
     text += f"result {lit(verdict_)} ({exit_}); {install_tally(ij)}; {install_when(m)}"
@@ -5447,8 +6528,13 @@ def jcounts(m: Model, f: Finding) -> tuple[object, object]:
     """Return a finding's journal entries in the current and the previous boot: a dash for none, or a boot not read."""
     if not f.count("journal"):
         return "—", "—"
-    unread = unread_boots(m)  # never 0 for a boot of which no line could be read
-    cur, prev = ("—" if b in unread else f"{f.count('journal', b):,}" for b in ("current", "previous"))
+    return boot_counts(m, f.count("journal", "current"), f.count("journal", "previous"))
+
+
+def boot_counts(m: Model, current: int, previous: int) -> tuple[str, str]:
+    """Return journal counts of the two boots as cells: a dash, never 0, for a boot of which no line could be read."""
+    unread = unread_boots(m)
+    cur, prev = ("—" if b in unread else f"{n:,}" for b, n in (("current", current), ("previous", previous)))
     return cur, prev
 
 
@@ -5457,9 +6543,10 @@ def changes(m: Model) -> dict[str, str]:
     if STATE.compare is None:
         return {}
     before = {f["key"]: f["severity"] for f in STATE.compare["findings"] if f["severity"] != "INFO"}
+    apart = {f["key"] for f in unjudged(m)}  # this run's own under such a key is another file's: other_file()
     out = {}
     for f in m.findings:
-        old = before.get(f.key)
+        old = None if f.key in apart else before.get(f.key)
         rank = SEVERITY_RANK[f.severity] - SEVERITY_RANK[old] if old else 0
         out[f.fid] = "new" if old is None else ("worse" if rank < 0 else "better" if rank > 0 else "same")
     return out
@@ -5476,7 +6563,9 @@ def resolved(m: Model) -> list[dict[str, Any]]:
 def unjudged(m: Model) -> list[dict[str, Any]]:
     """Return the --compare run's findings this run cannot judge, or whose lines were all in logs it lacks.
 
-    A foreign, absent, cut-short, or one-file log leaves its findings unjudged, and a ry-install SKIP row its step's.
+    A foreign, absent, cut-short, or one-file log leaves its findings unjudged, a ry-install SKIP row its step's, a
+    post-hook skipped for an unchanged file that file's, an unsettled order of the two runs the pairing finding, and a
+    check ry-verify skipped its section's.
     """
     if STATE.compare is None:
         return []
@@ -5484,44 +6573,66 @@ def unjudged(m: Model) -> list[dict[str, Any]]:
     shown = {g.key for g in m.findings}
     left = [f for f in old if m.foreign and f["key"].startswith("verify-") and f["key"] != PAIRING]
     cut = tuple(f"verify-{s}-{p}-" for s in ("FAIL", "GEN_FAIL", "WARN") for p in cut_phases(m))  # verify_findings()
-    left += [f for f in old if f["key"].startswith(cut) and f["key"] not in shown]
+    skipped = skipped_checks(m)
+    left += [f for f in old if (f["key"].startswith(cut) or f["key"] in skipped) and f["key"] not in shown]
     blind = m.ij is None or m.install_foreign  # no ry-install log, or one of another system
     own = INSTALL_PAIRING if m.install_foreign else ""  # a foreign log's own finding, which the earlier one matches
     left += [f for f in old if blind and f["key"].startswith("install-") and f["key"] != own]
-    if install_cut(m):  # the steps past its gate or its last record did not run
+    if install_cut(m):  # the steps past its gate or its last record did not run, or their rows are lost
         left += [f for f in old if f["key"].startswith("install-") and f["key"] not in shown]
     else:
-        if install_file(m):  # a one-file redeploy runs no step of a full install, so says nothing of its outcome
+        # a one-file redeploy runs no step of a full install, nor another file's, nor its own where it logs the skip
+        if install_file(m) or other_file(m) or hook_skipped(m):
             pair = (INSTALL_PAIR, INSTALL_PAIRING)
             left += [f for f in old if f["key"].startswith("install-") and f["key"] not in (*pair, *shown)]
         elif m.ij is not None and not m.install_foreign:  # a step its run summary marks SKIP did not run
-            checks = [sanitize(r.check).lower() for r in m.ij.rows if r.result == "SKIP"]
+            checks = [sanitized_head(r.check, 60).lower() for r in m.ij.rows if r.result == "SKIP"]
             steps = {re.sub(r"[^a-z0-9]+", "-", c).strip("-") or "step" for c in checks}  # install_findings()
             row = re.compile(rf"install-(?:{'|'.join(ROW_SEVERITY)})-(?:{'|'.join(map(re.escape, steps))})(?:-\d+)?")
             left += [f for f in old if steps and f["key"] not in shown and row.fullmatch(f["key"])]
-        if m.foreign and not blind:  # install_pair() skips the time order then, and install_root() ry-verify's root
-            keys = {INSTALL_PAIR} if root_uuid(m.br) else {INSTALL_PAIR, INSTALL_PAIRING}
+            unnamed = {INSTALL_RECORDS.get(r.result) for r in m.ij.rows}  # records name no step: it can be a row's here
+            left += [f for f in old if f["key"] in unnamed]
+        if m.install_first is None and not blind:  # install_pair() skips the time order then,
+            # and install_root() a foreign ry-verify log's root
+            keys = {INSTALL_PAIR, INSTALL_PAIRING} if m.foreign and not root_uuid(m.br) else {INSTALL_PAIR}
             left += [f for f in old if f["key"] in keys - shown]
+    if other_file(m):  # the keys name no file: one this run makes too is of its own file, the pairing findings aside
+        both = shown - {INSTALL_PAIR, INSTALL_PAIRING}
+        left += [f for f in old if f["key"].startswith("install-") and f["key"] in both]
     return left + [f for f in old if unseen(m, f)]
 
 
 def cut_phases(m: Model) -> set[str]:
-    """Return the phases of a paired ry-verify run whose checks did not all run, as it stopped or did not finish."""
+    """Return the phases a paired ry-verify log does not show whole: the run stopped or was cut, or records are lost."""
     vj = m.vj
     if m.foreign:
         return set()
-    if vj.stopped:  # a gate before any check, after the preamble
-        return {"static", "runtime"}
+    if stop := vj.stopped:  # a gate before any check; one in the preamble cuts that short as well
+        return {"static", "runtime", stop.phase}
     cut = {i.phase for i in vj.phase_stops}
-    if unfinished(vj):  # a phase ends with its VERIFY_RESULT record, the preamble where a phase's records begin
+    # a phase ends with its VERIFY_RESULT record, the preamble where a phase's records begin
+    if unfinished(vj) or vj.unlogged:
         began = bool(vj.phase_results) or any(i.phase != "preamble" for i in vj.items)
         cut |= {"preamble", "static", "runtime"} - {*vj.phase_results, *(["preamble"] if began else [])}
     return cut
 
 
+def skipped_checks(m: Model) -> set[str]:
+    """Return the ry-verify findings' keys, for each status, of the sections where a paired run left a check out."""
+    says = {} if m.foreign else {"FAIL": UNCHECKED, "WARN": UNCHECKED, "INFO": UNKNOWN, "OK": UNKNOWN}
+    left = [i for i in m.vj.items if i.status in says and says[i.status].search(i.text)]
+    here = {(i.phase, section_key(i.section)) for i in left}
+    if any(ROOT_UNMATCHED in i.text for i in left):
+        here.add(("static", "BOOT CONFIGURATION"))
+    return {f"verify-{s}-{phase}-{section}" for s in ("FAIL", "GEN_FAIL", "WARN") for phase, section in here}
+
+
 def install_cut(m: Model) -> bool:
-    """Return whether this system's ry-install run stopped early: at a preflight gate, interrupted, or unfinished."""
-    return m.ij is not None and not m.install_foreign and m.ij.status[0] in ("PREFLIGHT", "interrupted", "unknown")
+    """Return whether this system's ry-install run stopped early, at a gate or the lock too, or its log lost its end."""
+    if m.ij is None or m.install_foreign:
+        return False
+    early = m.ij.status[0] in ("PREFLIGHT", "interrupted", "unknown") or m.ij.footer.get("exit_code") == INSTALL_LOCKED
+    return early or bool(m.ij.rows_cut)
 
 
 def install_file(m: Model) -> bool:
@@ -5530,16 +6641,52 @@ def install_file(m: Model) -> bool:
     return full and m.ij is not None and not m.install_foreign and m.ij.header.get("mode") == "install-file"
 
 
-SUMMARY_LOGS = {"dmesg": ("dmesg",), "journal": ("journal_current", "journal_previous")}  # a summary's counts
+def other_file(m: Model) -> str:
+    """Return how the --compare run's --install-file log and this system's differ in their file, as text; else ""."""
+    before = (STATE.compare or {}).get("ry_install") or {}
+    if m.ij is None or m.install_foreign or not before.get("mode") == m.ij.header.get("mode") == "install-file":
+        return ""
+    theirs, ours = before.get("file"), m.ij.target
+    if not (theirs and ours):  # an older summary, or a header that names no file
+        return "not known to be of the same file"
+    return "" if theirs == ours else "of another file"
+
+
+def hook_skipped(m: Model) -> bool:
+    """Return whether this system's ry-install log is of an --install-file run that changed no byte and ran no hook."""
+    return m.ij is not None and not m.install_foreign and HOOK_SKIPPED in m.ij.events
+
+
+# The bug-report logs a finding's lines come from, with the counts a summary gives of them
+SUMMARY_LOGS = {"dmesg": ("dmesg",), "inxi": ("inxi",), "journal": ("journal_current", "journal_previous")}
+
+
+def healths_stated(br: BugReport) -> bool:
+    """Return whether inxi states a SMART health for each drive it lists: not without smartctl, or if that fails."""
+    drives = inxi_blocks(br).get("Drives", "")
+    return 0 < len(re.findall(r"^ID-\d+: ", drives, re.MULTILINE)) <= len(re.findall(r"\bhealth: ", drives))
 
 
 def unseen(m: Model, f: dict[str, Any]) -> list[str]:
-    """Return the bug-report logs that held all of an earlier finding's lines when this run lacks them all, else []."""
+    """Return the bug-report logs that held all of an earlier finding's lines when this run lacks them all, else [].
+
+    A journal with a line the parser could not read counts as lacking: the finding can stand there still.
+    """
     if f["key"] in {g.key for g in m.findings}:  # shown now, at any severity
         return []
-    lacks = {"dmesg": not holds_boot(m.br), "journal": not m.br.journal}  # a ring buffer without the boot
+    # a ring buffer without the boot, an inxi block without a line, or without a drive's health for a finding on that,
+    # a journal without an entry or a boot's section, or not read in full
+    blind = not m.br.inxi or (f["key"] == "drive-health" and not healths_stated(m.br))
+    unread = bool(m.br.journal_unparsed) or not {"journal-current", "journal-previous"} <= m.br.sections.keys()
+    lacks = {"dmesg": not holds_boot(m.br), "inxi": blind, "journal": not m.br.journal or unread}
     had = [log for log, keys in SUMMARY_LOGS.items() if any(type(f.get(k)) is int and f[k] > 0 for k in keys)]
     return had if had and all(lacks[log] for log in had) else []
+
+
+def cut_short(tool: str, status: tuple[str, str]) -> str:
+    """Return why a run's log can lack its last checks or steps, as text: it has no end, or the run stopped early."""
+    state, lacks = status
+    return f"{tool} log has {lacks}" if state == "unknown" else f"{tool} run stopped early"
 
 
 RESOLVED_SHOWN = 8  # resolved findings the comparison sentence names; it counts the rest
@@ -5559,26 +6706,50 @@ def compare_text(m: Model) -> str:
     more = f", and {len(gone) - RESOLVED_SHOWN:,} more" if len(gone) > RESOLVED_SHOWN else ""
     since = f"; {len(gone):,} resolved since: {', '.join(names)}{more}" if gone else "; none resolved since"
     old = unjudged(m)  # the earlier run's findings on a log this run cannot judge
-    if left := sum(1 for f in old if f["key"].startswith("verify-")):
-        why = "ry-verify log comes from another boot or machine" if m.foreign else "ry-verify run stopped early"
+    skipped = skipped_checks(m)  # or of a section in which it left a check out
+    if left := sum(1 for f in old if f["key"].startswith("verify-") and f["key"] not in skipped):
+        why = "ry-verify log lacks records of its run" if m.vj.unlogged else cut_short("ry-verify", m.vj.status)
+        why = "ry-verify log comes from another boot or machine" if m.foreign else why
+        since += f"; {plural(left, 'ry-verify finding')} of that run not compared, as this run's {why}"
+    if left := sum(1 for f in old if f["key"] in skipped):
+        why = "ry-verify run skipped checks"
         since += f"; {plural(left, 'ry-verify finding')} of that run not compared, as this run's {why}"
     if left := sum(1 for f in old if f["key"].startswith("install-")):
         why = "this run reads no ry-install log" if m.ij is None else "this run's ry-install log is another system's"
-        if install_cut(m):
-            why = "this run's ry-install run stopped early"
+        early = cut_short("ry-install", m.ij.status) if m.ij else ""
+        # a one-file run judges no finding of a full install, nor another file's, wherever it stopped
+        if (cut := install_cut(m)) and not (install_file(m) or other_file(m)):
+            why = f"this run's {early}"
+            why = f"this run's ry-install log lost {m.ij.rows_cut}" if m.ij and m.ij.rows_cut else why
         elif m.ij is not None and not m.install_foreign:  # unjudged(): the steps it did not run, and pairing findings
-            why = "this run's ry-install run skipped their steps"  # a SKIP row's
+            pairs = sum(1 for f in old if f["key"] in (INSTALL_PAIR, INSTALL_PAIRING))  # on the logs, not on a step
+            steps = "its step" if left - pairs == 1 else "their steps"
+            why = f"this run's ry-install run skipped {steps}"  # a SKIP row's
+            if any(f["key"] in INSTALL_RECORDS.values() for f in old):
+                why = "that run's ry-install log lacks a whole run summary"
+            if hook_skipped(m):
+                why = "this run's ry-install run found its file unchanged and skipped the post-hook"
             if install_file(m):  # a one-file redeploy runs no step of a full install
                 why = "this run's ry-install log is of an --install-file run, and that run's of a full install"
-            pairs = sum(1 for f in old if f["key"] in (INSTALL_PAIR, INSTALL_PAIRING))  # a foreign ry-verify log's
-            other = "this run's ry-verify log comes from another boot or machine"
-            why = other if pairs == left else f"{why}, and as {other}" if pairs else why
+            if file := other_file(m):
+                why = f"this run's ry-install log is of an --install-file run, and that run's {file}"
+            other = "clocks leave the order of ry-install and ry-verify open"
+            other = "ry-verify log comes from another boot or machine" if m.foreign else other
+            other = early if cut else other
+            why = f"this run's {other}" if pairs == left else f"{why}, and as this run's {other}" if pairs else why
         since += f"; {plural(left, 'ry-install finding')} of that run not compared, as {why}"
     if lost := [f for f in old if unseen(m, f)]:
-        why = {"dmesg": "dmesg does not hold the boot", "journal": "journal holds no entries"}
+        why = {
+            "dmesg": "dmesg does not hold the boot",
+            "inxi": "inxi states no SMART health for a drive" if m.br.inxi else "inxi lists nothing",
+            "journal": "journal lacks a boot's section" if m.br.journal else "journal holds no entries",
+        }
+        # a dmesg of which no line could be read, a journal of which some could not
+        unread = {"dmesg": [] if m.br.dmesg else m.br.dmesg_unparsed, "journal": m.br.journal_unparsed}
+        why |= {k: f"{k} holds {plural(len(v), 'line')} that could not be read" for k, v in unread.items() if v}
         logs = [why[log] for log in SUMMARY_LOGS if any(log in unseen(m, f) for f in lost)]
         since += f"; {plural(len(lost), 'bug-report finding')} of that run not compared, as this run's "
-        since += " and its ".join(logs)
+        since += series([logs[0], *(f"its {log}" for log in logs[1:])])
     return f"Compared with the summary of {compare_day(m)}: {said or 'no finding calls for action now'}{since}."
 
 
@@ -5653,7 +6824,7 @@ def name_markup(name: str, width: float) -> str:
             line = ""
         lines += [piece[k : k + limit] for k in range(0, len(piece) - limit, limit)]  # a piece longer than a line
         line += piece[max(0, (len(piece) - 1) // limit * limit) :]
-    return "<br/>".join(mono_esc(x, TD_MONO) for x in [*lines, line])
+    return "<br/>".join(mono_esc(re.sub(r"\s", NBSP, x), TD_MONO) for x in [*lines, line])  # every space keeps its cell
 
 
 def inputs_table(m: Model) -> list[Flowable]:
@@ -5689,11 +6860,12 @@ METHOD = (
     (
         f"The {len(RULES)} rules recognize message classes, reading a message's first {SCAN_LIMIT:,} characters; the "
         "first matching rule claims a line, and a rule for an event the lines that follow it, such as a GPU "
-        "timeout's process and ring-reset lines."
+        "timeout's process and ring-reset lines; a systemd entry that gives a unit the result oom-kill counts as an "
+        "out-of-memory kill as well."
     ),
     (
-        "A dmesg line belongs to the subsystem its prefix or wording names, an indented line to the message above; a "
-        "journal entry belongs to its process."
+        "A dmesg line belongs to the subsystem its prefix or wording names, an indented line to the message above, but "
+        "for a disk's partition line, which the kernel indents; a journal entry belongs to its process."
     ),
     (
         "Boot phases: the kernel until it starts init, the initrd until the root switch (systemd's line, else the stop "
@@ -5713,7 +6885,9 @@ METHOD = (
     ),
     (
         "A ry-verify run of this boot that was interrupted, or whose log has no footer or exit code, makes one LOW "
-        "finding beside its records' own: the checks past its last record did not run."
+        "finding beside its records' own: its log says nothing of the checks past its last record. FAIL, GEN_FAIL, or "
+        "WARN records that the run counted and its log lacks, as after a failed write, make one more: MED, or LOW for "
+        "WARN alone."
     ),
     (
         f"The previous boot's last {SHUTDOWN_WINDOW} s of journal entries, after its clock last went back by more "
@@ -5725,11 +6899,29 @@ METHOD = (
         "evidence line names none."
     ),
     (
-        "Each kernel message logged once in both dmesg and the current journal before the first suspend, and after "
-        "the journal's clock last stepped, bounds the kernel start to one second, from above only when no journald "
-        "ran as it printed; the clock stepped where an entry is stamped more than a minute before the one above it, "
-        "or where a message's bounds share no time with those of the messages since the step before; the estimate "
-        "is the middle of the window they share, ± half its width."
+        "Each kernel message logged once in both dmesg and the current journal before the first suspend or "
+        "hibernation, and after the journal's clock last stepped, bounds the kernel start to one second, from above "
+        "only when no journald ran as it printed; past a suspend whose start dmesg has lost, one does so where inxi "
+        "lists s2idle as the only suspend mode, which leaves dmesg's clock running; the clock stepped where an entry "
+        "is stamped more than a minute before the one above it, where a message's bounds lie further from those of the "
+        f"messages since the step before than a slew ({SLEW:g} s) and the drift of dmesg's clock ({DRIFT * 1e6:g} ppm) "
+        "explain, where an entry is stamped before the kernel start that the messages give, or where the previous "
+        "boot's last entry is stamped up to an hour after it and every entry above the messages past that hour; the "
+        f"estimate is the middle of the window that the messages within {SLEW_FREE:g} s of the first share, ± half its "
+        "width and that drift; there is none where inxi's uptime contradicts it, as after a step no message follows or "
+        "where dmesg has lost a sleep that stopped its clock."
+    ),
+    (
+        "A ry-verify or ry-install time is read on each clock that can have given it: the one at the capture, each one "
+        "that shows in the journal before that clock's last step, up to its own step, and the previous boot's, where "
+        "its last journal entry is stamped after the kernel start. It is read in the UTC offset that the bug report's "
+        "date line states, and as logged too where the two lie up to an hour apart, as after a daylight saving change, "
+        "unless inxi's uptime bears the kernel start out. The run is placed before or in the boot, and timed, only "
+        "where its readings agree, those of its start with those of its end too; one whose end is stamped before its "
+        "start gets no time, nor does one that started before the estimate by less than its ±. Without an estimate, "
+        "the capture time less inxi's uptime gives the kernel start to the minute. In either case, the previous boot's "
+        "last journal entry and the captured boot's first bound it, save, beside an estimate, for a run logged in "
+        "another UTC offset than the date line's."
     ),
     (
         "Every HIGH, MED, and LOW finding is answered by an action on the checklist. A finding's meaning and advice "
@@ -5738,7 +6930,7 @@ METHOD = (
     ),
     (
         "Repeated warnings group messages that match but for their numbers and hex values after the first word, which "
-        "names the driver or device."
+        "names the driver, device, or program, and a PID or 0x value in it."
     ),
     "Severity follows the observed impact on this host, not the log level.",
     (
@@ -5749,8 +6941,9 @@ METHOD = (
 INSTALL_METHOD = (  # Appendix B.3's notes on a ry-install log, before the keyword note
     (
         "ry-install FAIL rows become MED findings and WARN rows LOW ones, one per row; without a run summary, the FAIL "
-        "and WARN records, the hardware-mismatch warning aside, make one per status. A DEFER row is LOW until the "
-        "captured boot follows the install, INFO then; a boot-critical verdict or a DO NOT REBOOT record is HIGH."
+        "and WARN records, the hardware-mismatch warning aside, make one per status, as they do where a failed write "
+        "cut the run summary. A DEFER row is LOW until the captured boot follows the install, INFO then; a "
+        "boot-critical verdict or a DO NOT REBOOT record is HIGH."
     ),
     (
         "A ry-install log of another machine or installation makes one LOW finding in place of all its others; one of "
@@ -5761,63 +6954,47 @@ INSTALL_METHOD = (  # Appendix B.3's notes on a ry-install log, before the keywo
 
 
 def timeline_rows(m: Model) -> list[list[str]]:
-    """Return the boot and capture timeline rows in time order; times are local, as each source logs them."""
-    start = m.kernel_start[0] if m.kernel_start else None
-    points = capture_points(m)
-    events: list[tuple[tuple[float, float], list[str]]] = []
-    ended = previous_end(m.br)  # a wall-clock time up to the previous boot's end came before the captured boot
-
-    def order(group: int, when: dt.datetime | None, since: float | None = None) -> tuple[float, float]:
-        """Return a row's sort key: its time since the kernel start when known, else its group and time."""
-        if since is None and start and when:
-            since = (when - start).total_seconds()
-        if start and since is not None:
-            return (0, since)
-        if since is None:  # local wall clock: seconds counted without a zone, so the build host's plays no part
-            since = (when - dt.datetime(1970, 1, 1)).total_seconds() if when else 0.0
-            group = 0 if when and ended and when <= ended else group  # ran before the boot: ahead of its milestones
-        return (group, since)
-
+    """Return the boot and capture timeline rows in time order; times are local, a run's as place_run() reads them."""
+    points = m.captures
+    events: list[tuple[tuple[int, float], list[str]]] = []
     if prev := [e for e in m.br.journal if e.boot == "previous"]:
-        events.append((order(0, min(e.when for e in prev)), ["Previous boot, journal", journal_span(prev), "—"]))
+        key = row_key(min(e.when for e in prev), before=True)  # whatever its clock read, it ended before this boot
+        events.append((key, ["Previous boot, journal", journal_span(m.br, prev), "—"]))
     if m.kernel_start:
         when, half = m.kernel_start
-        shown = f"{when + dt.timedelta(microseconds=5000):%Y-%m-%d %H:%M:%S.%f}"[:-4]  # rounded to hundredths
-        events.append(((0, 0.0), ["Kernel start (estimate)", f"{shown} ±{secs(half)}", secs(0.0)]))
-    events += [(order(1, None, t), [name, "—", secs(t)]) for name, t in m.milestones.items()]
-    begin, end = (w.replace(tzinfo=None) if w else None for w in (m.vj.started, m.vj.finished))
-    if begin:
-        a, b = points.get("ry-verify starts"), points.get("ry-verify ends")
-        if end:
-            span = clock_span(begin, end)
-            since = f"≈{run_span(a, b)} s" if a is not None and b is not None else "—"
-            events.append((order(2, begin), ["ry-verify run", span, since]))
-        else:
-            since = f"≈{a:,.1f} s" if a is not None else "—"
-            events.append((order(2, begin), ["ry-verify run starts", f"{begin:%Y-%m-%d %H:%M:%S}", since]))
+        shown = f"{when + dt.timedelta(microseconds=5000):{m.br.day} %H:%M:%S.%f}"[:-4]  # rounded to hundredths
+        events.append(((1, 0.0), ["Kernel start (estimate)", f"{shown} ±{secs(half)}", secs(0.0)]))
+    events += [((1, t), [name, "—", secs(t)]) for name, t in m.milestones.items()]
+    if m.vj.started:
+        events.append(run_event(m, "ry-verify run", m.verify_at, (m.vj.started, m.vj.finished), timed=not m.foreign))
     if m.br.captured:
         t = points.get("bug report")
         since = f"≈{t:,.1f} s" if t is not None else "—"
-        events.append((order(2, m.br.captured), ["Bug report captured", f"{m.br.captured:%Y-%m-%d %H:%M:%S}", since]))
-    events += install_event(m, order)
+        events.append((row_key(m.br.captured, t), ["Bug report captured", f"{m.br.captured:%Y-%m-%d %H:%M:%S}", since]))
+    if m.ij and m.ij.started:
+        events.append(run_event(m, "ry-install run", m.install_at, (m.ij.started, m.ij.finished)))
     return with_steps([row for _, row in sorted(events, key=lambda e: e[0])])
 
 
-def install_event(
-    m: Model, order: Callable[[int, dt.datetime | None], tuple[float, float]]
-) -> list[tuple[tuple[float, float], list[str]]]:
-    """Return the ry-install run's timeline row, timed from the kernel start only if placed in the boot; [] without."""
-    if m.ij is None or (first := m.ij.started) is None:
-        return []
-    begin, end = first.replace(tzinfo=None), (m.ij.ended.replace(tzinfo=None) if m.ij.ended else None)
-    span = clock_span(begin, end) if end else f"{begin:%Y-%m-%d %H:%M:%S}"
-    since = "—"
-    # placed in the boot, and alike in every reading (install_ends()): its own clock reads as the journal's
-    ends = install_ends(first, None if m.foreign else m.vj.started, clock_ahead(m.br, m.kernel_start))
-    placed = m.install_order == "during" and len(ends) == 1
-    if m.kernel_start and placed and end and (a := (begin - m.kernel_start[0]).total_seconds()) >= 0:
-        since = f"≈{run_span(a, (end - m.kernel_start[0]).total_seconds())} s"
-    return [(order(2, begin), ["ry-install run" if end else "ry-install run starts", span, since])]
+def row_key(when: dt.datetime, since: float | None = None, *, before: bool = False) -> tuple[int, float]:
+    """Return a timeline row's sort key: before the boot by wall clock, in it by time, else past those by wall clock."""
+    wall = (when - dt.datetime(1970, 1, 1)).total_seconds()  # counted without a zone, so the build host's plays no part
+    return (0, wall) if before else (2, wall) if since is None else (1, since)
+
+
+def run_event(
+    m: Model, name: str, placed: Placed, run: tuple[dt.datetime, dt.datetime | None], *, timed: bool = True
+) -> tuple[tuple[int, float], list[str]]:
+    """Return a run's timeline row with its sort key: its wall-clock span, and its time in the boot where known."""
+    first, last = wall_stamps(m.br, run[0])[-1], wall_stamps(m.br, run[1])[-1] if run[1] else None
+    span, since, (group, at) = clock_span(first, last or first), "—", placed.key
+    if placed.start is None and group == 1:  # one that counts as the boot's follows its milestones
+        at = max([at, *(t for name, t in m.milestones.items() if name in BOOT_MARKS)])
+    elif timed and placed.start is not None and placed.start >= 0:
+        since = f"≈{placed.start:,.1f} s"
+        if last and placed.end is not None:
+            since = f"≈{run_span(placed.start, placed.end)} s"
+    return (group, at), [name if last else f"{name} starts", span, since]
 
 
 def with_steps(rows: list[list[str]]) -> list[list[str]]:
@@ -5832,8 +7009,7 @@ def with_steps(rows: list[list[str]]) -> list[list[str]]:
         if times and (before := [t for t in last if t <= times[0]]):
             gap = times[0] - max(before)
             step = f"≈+{gap:,.1f} s" if approx or estimated else f"+{secs(gap)}"
-        if times:
-            last, estimated = times, approx
+        last, estimated = times, approx
         out.append([*row, step])
     return out
 
@@ -5841,6 +7017,13 @@ def with_steps(rows: list[list[str]]) -> list[list[str]]:
 def phase_lines(lines: Sequence[DmesgEntry], phases: Sequence[tuple[str, float, float]]) -> list[int]:
     """Return each boot phase's line count: from its start up to the next phase's, userspace's last line included."""
     return [sum(1 for e in lines if a <= e.t < b or (p == "Userspace" and e.t == b)) for p, a, b in phases]
+
+
+def phase_head(name: str, a: float, b: float, width: float) -> tuple[str, float]:
+    """Return a phase column's head and its width: width, or more where a time is too long for it, as 1,234,567.86 s."""
+    start, end = f"{a:,.2f}–", secs(b)
+    need = max(stringWidth(x, TH_FONT, TH_SIZE) for x in (start, end)) + CELL_PAD + 1
+    return (f"{name} {start}{end}", width) if need <= width else (f"{name} {start} {end}", need)  # a line for each time
 
 
 def subsystem_table(m: Model) -> tuple[list[str], list[list[object]], list[float]]:
@@ -5853,7 +7036,7 @@ def subsystem_table(m: Model) -> tuple[list[str], list[list[object]], list[float
         if burst is not None:
             during = sum(1 for e in lines if e.t <= burst)
             counts += [*phase_lines(lines, phases), during, len(lines) - during]
-        keyword = sum(1 for e in lines if e.no not in notes and KEYWORD_RE.search(e.text))
+        keyword = sum(1 for e in lines if e.no not in notes and has_keyword(e.text))
         span = (min(e.t for e in lines), max(e.t for e in lines))
         counted.append((name, [*counts, keyword], span, matched_by(owners, lines)))
     n = len(phases)
@@ -5863,8 +7046,10 @@ def subsystem_table(m: Model) -> tuple[list[str], list[list[object]], list[float
             del c[n + 1]
     head, widths = ["Subsystem", "Lines"], [96.0, 36.0]
     if burst is not None:
-        head += [f"{p} {secs_span(a, b)}" for p, a, b in phases]
-        widths += [54.0 if during_col else 58.0] * n
+        for phase in phases:
+            title, width = phase_head(*phase, 54.0 if during_col else 58.0)
+            head.append(title)
+            widths.append(width)
         head += [*(["During boot"] if during_col else []), "After boot"]
         widths += [*([46.0] if during_col else []), 44.0]
     else:
@@ -5890,7 +7075,7 @@ def pause_rows(m: Model) -> list[list[object]]:
     """Return the longest pauses in dmesg during the boot's burst, in time order, with the lines around each."""
     if (burst := boot_burst(m)) is None:
         return []
-    lines = [e for e in m.br.dmesg if e.t <= burst]
+    lines = sorted((e for e in m.br.dmesg if e.t <= burst), key=lambda e: (e.t, e.no))
     gaps = [(b.t - a.t, a, b) for a, b in itertools.pairwise(lines) if b.t - a.t >= PAUSE_MIN]
     longest = sorted(gaps, key=lambda g: (-g[0], g[1].t))[:PAUSES]
     return [
@@ -5958,7 +7143,7 @@ def burst_text(m: Model, xmax: float) -> str:
     if late := [k for k, v in sorted(m.milestones.items(), key=lambda kv: kv[1]) if v > xmax]:
         one = len(late) == 1
         text += f" {'A later milestone' if one else 'Later milestones'}, {series(late)}, appear{'s' if one else ''} in "
-        text += f"{section_ref('sub-5.2')} only."
+        text += f"{section_ref('sub-5.2')}."
     return text
 
 
@@ -5967,23 +7152,32 @@ def captures_left(m: Model, drawn: dict[str, float]) -> str:
     known = [k for k, when in (("ry-verify starts", m.vj.started), ("bug report", m.br.captured)) if when]
     if not (left := [k for k in known if k not in drawn]):
         return ""
-    timed = capture_points(m)  # without a capture timed before the kernel start, and without a foreign run
-    foreign = bool(m.foreign and m.kernel_start) and "ry-verify starts" in left
-    rest = [k for k in left if not (foreign and k == "ry-verify starts")]
+    timed = m.captures  # without a capture timed before the kernel start, and without a run untimed_run() names
+    aside = untimed_run(m) if "ry-verify starts" in left else ""
+    rest = [k for k in left if not (aside and k == "ry-verify starts")]
     early = m.kernel_start is not None and any(k not in timed for k in rest)
     late = any(k in timed for k in rest)
     if early and late:
         which = "captures the clock dates before this boot and later ones"
     elif early:
         which = f"{'a capture' if len(rest) == 1 else 'captures'} the clock dates before this boot"
-    elif late and (drawn or foreign):
+    elif late and (drawn or aside):
         which = "a later capture" if len(rest) == 1 else "later captures"
     else:
         which = ("the capture" if len(rest) == 1 else "the captures") if rest else ""
-    if foreign:
-        which = "the ry-verify run, from another boot or machine," + (f" and {which}" if which else "")
+    if aside:
+        which = f"the ry-verify run, {aside}," + (f" and {which}" if which else "")
     verb = "appears" if len(left) == 1 else "appear"
-    return f" {which[0].upper()}{which[1:]} {verb} in {section_ref('sub-5.2')} only."
+    return f" {which[0].upper()}{which[1:]} {verb} in {section_ref('sub-5.2')}."
+
+
+def untimed_run(m: Model) -> str:
+    """Return why a ry-verify run gets no time beside a known kernel start, as the boot caption says it; or ""."""
+    if not (m.kernel_start and m.vj.started):
+        return ""
+    if m.foreign:
+        return "from another boot or machine"
+    return f"which {m.verify_at.why} leaves untimed" if m.verify_at.start is None else ""
 
 
 def _story_health(m: Model) -> list[Flowable]:
@@ -5992,9 +7186,12 @@ def _story_health(m: Model) -> list[Flowable]:
     logs = (("dmesg", m.br.dmesg_unparsed), ("journal", m.br.journal_unparsed))
     unread = "".join(f"; {not_read(lines, log)}, so a {log} count can fall short" for log, lines in logs if lines)
     if m.br.dmesg and boot_unread(m):  # the dash in the dmesg column of a class only the boot's dmesg shows
-        unread = f"; dmesg no longer holds the boot, the one log that states the previous reset{unread}"
-    lead = "Lines per error class and log; 0 means checked and clean, and a dash means not read, empty, or a log the "
-    lead += f"class never reaches{unread}."
+        unread = (
+            "; dmesg no longer holds the boot, the one log of the previous reset and of machine checks the firmware "
+            f"does not report{unread}"
+        )
+    lead = "Lines per error class and log; 0 means checked and clean, and a dash means not read, empty, or a log that "
+    lead += f"can lack the class{unread}."
     return [
         CondPageBreak(SECTION_ROOM), HPara("sec-4"), HPara("sub-4.1"),
         *table(["Check", "Result", "Detail", "Source"], rows, [118, 160, 176, 58], title="System health checks"),
@@ -6012,9 +7209,9 @@ def error_class_rows(m: Model) -> list[list[object]]:
         f = found.get(rule.key)
         read = "dmesg" in rule.streams and m.br.dmesg and rule.key not in lost
         dmesg = f"{f.count('dmesg') if f else 0:,}" if read else "—"
-        journal = [  # the capture's journal holds warning to alert; the kernel states a BOOT_ONLY class at info level
-            f"{f.count('journal', b) if f else 0:,}" if b in boots and rule.key not in BOOT_ONLY else "—"
-            for b in ("current", "previous")
+        counts = {b: f.count("journal", b) if f else 0 for b in ("current", "previous")}
+        journal = [  # a BOOT_ONLY class shows there only where the firmware reports a hardware error, at error level
+            f"{n:,}" if b in boots and (n or rule.key not in BOOT_ONLY) else "—" for b, n in counts.items()
         ]
         rows.append([rule.title, dmesg, *journal, f.fid if f else "—"])
     return rows
@@ -6041,12 +7238,21 @@ def info_rows(m: Model) -> list[list[object]]:
     return rows
 
 
+def lost_sleep(m: Model) -> bool:
+    """Return whether dmesg can have lost a sleep that stopped its clock ahead of its first line."""
+    first = m.br.dmesg[0]
+    entry = SLEEP_LINE.match(with_login(first.text))
+    opened = entry is None and any(s.stops and s.no == first.no for s in sleeps(m.br))
+    return opened or m.clocks.lags  # by an exit without its entry, or by inxi's uptime
+
+
 def no_boot(m: Model) -> str:
     """Return why the report shows no boot: no dmesg line, none the parser read, or a ring buffer that lost the boot."""
     if not m.br.dmesg:
         unread = m.br.dmesg_unparsed
         return not_read(unread, "dmesg", lead=True) if unread else "The bug report holds no dmesg line"
-    return f"dmesg no longer holds the boot: its first line comes {secs(m.br.dmesg[0].t)} after the kernel start"
+    after = "after the kernel start" + (", a sleep before it possibly not counted" if lost_sleep(m) else "")
+    return f"dmesg no longer holds the boot: its first line comes {secs(m.br.dmesg[0].t)} {after}"
 
 
 def _story_boot(m: Model) -> list[Flowable]:
@@ -6079,8 +7285,8 @@ def _story_findings(m: Model) -> list[Flowable]:
     where = ""
     if m.foreign:
         where = f"; the finding on the ry-verify log is in {section_ref('sec-8')}"
-    elif verify := [f for f in m.findings if f.key.startswith("verify-")]:  # an unfinished run's opens Section 8
-        ref = LOG_ANCHOR if any(f.key == UNFINISHED for f in verify) else "sub-8.2"
+    elif verify := [f for f in m.findings if f.key.startswith("verify-")]:  # one on the log opens Section 8
+        ref = LOG_ANCHOR if any(f.anchor == LOG_ANCHOR for f in verify) else "sub-8.2"
         where = f"; the ry-verify {'finding is' if len(verify) == 1 else 'findings are'} in {section_ref(ref)}"
     if installs := [f for f in m.findings if f.key.startswith("install-") and f.severity != "INFO"]:
         where += f"; the ry-install {'finding is' if len(installs) == 1 else 'findings are'} in {section_ref('sec-9')}"
@@ -6138,7 +7344,7 @@ def failure_rows(m: Model) -> tuple[list[list[object]], dict[int, str], set[int]
             hints = under.get(g[0].no, [])[:ROW_HINTS] if len(g) == 1 else []  # template rows' hints stay in the notes
             joined |= {h.no for h in hints}
             text = " ".join([t, *(quote(h.text) for h in hints)])  # each hint opens with its arrow
-            rows.append([f"VJ {ranges([i.no for i in (*g, *hints)], LINE_RUNS)}", g[0].status, text])
+            rows.append([f"VJ {cell_ranges([i.no for i in (*g, *hints)], RECORD_RUNS, 4)}", g[0].status, text])
         if rest := [i for g, _ in shown[VERIFY_RECORDS:] for i in g]:
             rows.append(["…", "", f"{plural(len(rest), 'more record')}: VJ {ranges([i.no for i in rest], LINE_RUNS)}"])
     if cut := listed[VERIFY_SECTIONS:]:  # their findings link to their sections' anchors: the row carries them
@@ -6219,10 +7425,13 @@ def pairing_lead(m: Model) -> list[Flowable]:
 
 
 def unfinished_lead(m: Model) -> list[Flowable]:
-    """Return the sentence that opens Section 8 for a ry-verify run that did not finish, which the register links."""
-    if not (found := [f for f in m.findings if f.key == UNFINISHED]):
-        return []
-    return [para(f"{found[0].fid}: {unfinished(m.vj)}; the checks past its last record did not run.", sty_lead)]
+    """Return the sentences that open Section 8 for a run not finished or records lost, which the register links."""
+    how = {
+        UNFINISHED: f"{unfinished(m.vj)}; the log says nothing of the checks past its last record",
+        UNLOGGED: f"the log lacks {m.vj.unlogged} the run counted: those checks ran, but ry-verify logs nothing after "
+        "a failed write, as on a full disk",
+    }
+    return [para(f"{f.fid}: {how[f.key]}.", sty_lead) for f in m.findings if f.key in how]
 
 
 def _story_verify(m: Model) -> list[Flowable]:
@@ -6240,6 +7449,8 @@ def _story_verify(m: Model) -> list[Flowable]:
             out.append(para(lead, sty_lead))
         title = "ry-verify failures and warnings, by section"
         out += table(["Record", "Status", "Text"], rows, [50, 44, 418], title=title, mono=(2,), groups=heads)
+    elif lost := m.vj.unlogged:
+        out.append(para(f"The log holds no FAIL or WARN record, though the run counted {lost}."))
     else:
         out.append(para("No ry-verify check reported FAIL or WARN."))
     out.append(HPara("sub-8.3"))
@@ -6248,7 +7459,7 @@ def _story_verify(m: Model) -> list[Flowable]:
         return [*out, para(hints if joined else "ry-verify logged no INFO record.")]
     found = note_rows(infos)
     notes: list[list[object]] = [
-        [f"VJ {ranges([i.no for i in g], LINE_RUNS)}", lit(section_title(g[0].section)), t]
+        [f"VJ {cell_ranges([i.no for i in g], RECORD_RUNS, 4)}", lit(section_title(g[0].section)), t]
         for g, t in found[:NOTE_ROWS]
     ]
     if rest := [i for g, _ in found[NOTE_ROWS:] for i in g]:
@@ -6273,6 +7484,9 @@ def install_lead(m: Model, ij: InstallLog) -> list[Flowable]:
         what = next((k for k in ("version", "profile") if reason.startswith(f"ry-install {k} ")), "")
         own = f"; ry-verify checks what its own {what} deploys" if what else ""  # the timing reason explains itself
         text += f" {pair.fid}: {lit(reason)}{own}."
+    if ij.rows_cut and not m.install_foreign:
+        text += f" The log lost {ij.rows_cut} to a failed write, as on a full disk: its FAIL and WARN records and the "
+        text += "counts its footer states make the findings."
     return [para(text, sty_lead)]
 
 
@@ -6300,12 +7514,12 @@ def install_failure_rows(ij: InstallLog) -> tuple[list[list[object]], dict[int, 
     for section, items in listed[:VERIFY_SECTIONS]:
         logged = Counter(i.status for i in items)
         counts = ", ".join(f"{logged[k]:,} {k}" for k in ("FAIL", "ERR", "WARN") if logged[k])
-        heading = f"<b>{esc(section_title(section))}</b> · {counts}"  # esc(): a ry-install name may hold U+FFFD
+        heading = f"<b>{esc(section_title(section))}</b> · {counts}"  # esc(): a ry-install name may hold any character
         heads[len(rows)] = heading
         rows.append([Paragraph(heading, sty_td), "", ""])
         shown = record_rows(items)
         for g, t in shown[:VERIFY_RECORDS]:
-            rows.append([f"IJ {ranges([i.no for i in g], LINE_RUNS)}", g[0].status, t])
+            rows.append([f"IJ {cell_ranges([i.no for i in g], RECORD_RUNS, 4)}", g[0].status, t])
         if rest := [i for g, _ in shown[VERIFY_RECORDS:] for i in g]:
             rows.append(["…", "", f"{plural(len(rest), 'more record')}: IJ {ranges([i.no for i in rest], LINE_RUNS)}"])
     if cut := listed[VERIFY_SECTIONS:]:  # a Paragraph, not "…": whole sections were left out, no section's rows
@@ -6323,7 +7537,10 @@ def _story_install(m: Model) -> list[Flowable]:
         head = ["Line", "Result", "Check", "Evidence", "Finding"]
         out += table(head, rows, [50, 46, 150, 216, 50], title="ry-install run summary", mono=(3,))
     else:
-        why = "an --install-file run prints none" if ij.header.get("mode") == "install-file" else "it stopped early"
+        state, lacks = ij.status
+        why = f"it has {lacks}" if state == "unknown" else "it stopped early"
+        why = "a failed write cut the log" if ij.rows_cut else why
+        why = "an --install-file run prints none" if ij.header.get("mode") == "install-file" else why
         out.append(para(f"The log holds no run summary; {why}."))
     out.append(HPara("sub-9.2"))
     rows, heads = install_failure_rows(ij)
@@ -6333,6 +7550,8 @@ def _story_install(m: Model) -> list[Flowable]:
             out.append(para(lead, sty_lead))
         title = "ry-install failures and warnings, by section"
         out += table(["Record", "Status", "Text"], rows, [50, 44, 418], title=title, mono=(2,), groups=heads)
+    elif lost := series([f"{n:,} {k}" for k, n in ij.counts.items() if n]):
+        out.append(para(f"The log holds no FAIL, ERR, or WARN record, though the run counted {lost}."))
     else:
         out.append(para("ry-install logged no FAIL, ERR, or WARN record."))
     out.append(HPara("sub-9.3"))
@@ -6347,8 +7566,7 @@ def journal_caption(m: Model) -> str:
         return ""  # no figure to caption
     panels = {boot: journal_bars(*journal_times(m, boot)) for boot in boots}
     unit = journal_unit(m, "current")
-    # With a kernel start, journal_times() leaves the current panel on the wall clock only once its clock stepped.
-    wall = "wall clock, which stepped during this boot" if m.kernel_start and not unit else "wall clock"
+    wall = "wall clock, which stepped during this boot" if kernel_step(m.br) and not m.clocks.lags else "wall clock"
     clock = {"current": f"{unit[1].lower()} since the kernel start" if unit else wall, "previous": "wall clock"}
     widths = " and per ".join(f"{width_text(w)} in the {boot} boot ({clock[boot]})" for boot, (_, w) in panels.items())
     peak = max(n for bars, _width in panels.values() for _x, n in bars)
@@ -6363,7 +7581,7 @@ def journal_caption(m: Model) -> str:
 
 
 def after_caption(m: Model) -> str:
-    """Return the after-boot chart's caption: what a tick and a row are, from when, in which unit, and the suspends."""
+    """Return the after-boot chart's caption: what a tick and a row are, from when, in which unit, and the sleeps."""
     span, burst = after_span(m), burst_end(m)
     if span is None or burst is None:
         return ""  # no figure to caption
@@ -6374,12 +7592,15 @@ def after_caption(m: Model) -> str:
     else:
         since = f"after the boot's burst ended at {secs(end)}"
     text = f"One tick per dmesg line {since}, one row per subsystem; {unit} since the kernel start"
-    if sleeps := after_suspends(m):
-        marks = "a dashed line marks a suspend" if len(sleeps) == 1 else f"dashed lines mark {len(sleeps):,} suspends"
-        text += f"; {marks}, during which dmesg time stops"
+    if slept := after_sleeps(m):
+        kinds = Counter(s.kind for s in slept)
+        named = series([f"a {kind}" if n == 1 else plural(n, kind) for kind, n in kinds.items()])
+        text += f"; {'a dashed line marks' if len(slept) == 1 else 'dashed lines mark'} {named}"
+        if stops := sum(s.stops for s in slept):  # s2idle leaves dmesg's clock running
+            text += f", during {'' if stops == len(slept) else f'{stops:,} of '}which dmesg time stops"
     after = {e.no for e in after_lines(m)}
     counts = [sum(1 for e in group if e.no in after) for group in subsystem_lines(m.br).values()]
-    return text + "." + tick_note([n for n in counts if n])  # the rows fig_after() draws
+    return text + "." + tick_note([n for n in (len(slept), *counts) if n])  # the sleeps and rows fig_after() draws
 
 
 def after_absent(m: Model) -> str:
@@ -6414,7 +7635,7 @@ def _story_dmesg(m: Model) -> list[Flowable]:
         out += table(head, rows, [138, 88, 60, 36, 58, 58, 74], title="dmesg sources with failure keywords",
                      mono=(0,), right=(2, 3, 4, 5))  # fmt: skip
     else:
-        out.append(para("No dmesg source logs a failure keyword, boilerplate aside."))
+        out.append(para(f"No dmesg source logs a failure keyword, boilerplate aside{unread_dmesg(m)}."))
     return [*out, HPara("sub-6.3"), *dmesg_repeat_story(m)]
 
 
@@ -6422,7 +7643,7 @@ def dmesg_repeat_story(m: Model) -> list[Flowable]:
     """Return Section 6.3's body: the repeats table, or a sentence when none repeats or 6.1's table lists them all."""
     rows, total = dmesg_repeats(m)
     if not rows:
-        return [para("No dmesg line with a failure keyword repeats, boilerplate aside.")]
+        return [para(f"No dmesg line with a failure keyword repeats, boilerplate aside{unread_dmesg(m)}.")]
     noun = "dmesg message with a failure keyword"
     lead = repeats_lead(total, noun, noun.replace("message", "messages"))
     if repeats_after_boot(m):
@@ -6451,17 +7672,17 @@ def _story_journal(m: Model) -> list[Flowable]:
                  mono=(0,))  # fmt: skip
     out.append(HPara("sub-7.4"))
     boots = journal_boots(m)
-    where = "in either boot" if len(boots) > 1 else f"in the {boots[0]} boot"
+    where, lost = "in either boot" if len(boots) > 1 else f"in the {boots[0]} boot", unread_clause(m, boots)
     rows, total = journal_repeats(m)
     if rows:
-        out.append(para(repeats_lead(total, "journal message", "journal messages"), sty_lead))
+        out.append(para(f"{repeats_lead(total, 'journal message', 'journal messages')[:-1]}{lost}.", sty_lead))
         head = ["Message", "Current", "Previous", "Matched by"]
         out += table(head, rows, [318, 50, 50, 94], title="Repeated journal warnings", mono=(0,), right=(1, 2))
     else:
-        out.append(para(f"No journal entry repeats {where}."))
+        out.append(para(f"No journal entry repeats {where}{lost}."))
     out += [HPara("sub-7.5"), *journal_comparison(m), HPara("sub-7.6")]
     if not (rows := unit_failure_rows(m)):
-        return [*out, para(f"systemd logged no unit failure {where}.")]
+        return [*out, para(f"systemd logged no unit failure {where}{lost}.")]
     if (total := len(unit_failures(m) or [])) > UNIT_ROWS:
         out.append(
             para(f"systemd logged {plural(total, 'unit failure')}; the table lists the first {UNIT_ROWS}.", sty_lead)
@@ -6473,17 +7694,17 @@ def _story_journal(m: Model) -> list[Flowable]:
 def journal_comparison(m: Model) -> list[Flowable]:
     """Return the boot comparison: the messages new in the current boot, or why there is nothing to compare."""
     if (new := new_messages(m)) is None:
-        boot = journal_boots(m)[0]
-        return [para(f"Only the {boot} boot has journal entries, so there is no other boot to compare it with.")]
+        lost = unread_clause(m, unread_boots(m))  # of the other boot, when it holds lines but none the parser read
+        only = f"Only the {journal_boots(m)[0]} boot has journal entries{' the parser could read' if lost else ''}"
+        return [para(f"{only}, so there is no other boot to compare it with{lost}.")]
     rows, total = new
     if not rows:
-        return [
-            para("Numbers and hex values aside, every message of the current boot also appears in the previous one.")
-        ]
+        lead = "Numbers and hex values aside, every message of the current boot also appears in the previous one"
+        return [para(f"{lead}{unread_clause(m, ['current'])}.")]
     most = f"; the table lists the {REPEATS} most frequent" if total > REPEATS else ""
     verb = "does" if total == 1 else "do"
     lead = f"Numbers and hex values aside, {plural(total, 'message')} of the current boot {verb} not appear in the "
-    lead += f"previous one{most}."
+    lead += f"previous one{most}{unread_clause(m, journal_boots(m))}."
     return [
         para(lead, sty_lead), *table(["Message", "Entries", "First", "Matched by"], rows, [318, 50, 50, 94],
                                      title="Journal messages new in the current boot", mono=(0,), right=(1,)),
@@ -6500,13 +7721,18 @@ def dmesg_lead(m: Model) -> str:
     if notes := sum(f.count("dmesg") for f in m.others if f.severity == "NOTE"):  # no table totals NOTE lines
         share = ("both" if matched == 2 else "all") if notes == matched else f"{notes:,}"
         rules += ", a NOTE rule" if matched == 1 else f", {share} of them a NOTE rule"
-    lost = f"; {not_read(m.br.dmesg_unparsed, 'dmesg')}" if m.br.dmesg_unparsed else ""
-    return f"The bug report holds {plural(len(d), 'dmesg line')}, {span} since the kernel start; {rules}{lost}."
+    span += " since the kernel start"
+    stopped = {"deep sleep" if s.kind == "suspend" else s.kind for s in sleeps(m.br) if s.stops}
+    if known := sorted(filter(None, stopped)):
+        span += f", {series(known)} not counted"  # as they stop dmesg's clock
+    elif lost_sleep(m):
+        span += ", a sleep before them possibly not counted"
+    return f"The bug report holds {plural(len(d), 'dmesg line')}, {span}; {rules}{unread_dmesg(m)}."
 
 
 def journal_overview_rows(m: Model) -> list[list[object]]:
     """Return one row per boot with journal content, none when neither boot has any."""
-    found = [*m.findings, *m.others]
+    owners = evidence_owners(m, "journal")
     rows: list[list[object]] = []
     for boot in ("current", "previous"):
         entries = [e for e in m.br.journal if e.boot == boot]
@@ -6518,11 +7744,11 @@ def journal_overview_rows(m: Model) -> list[list[object]]:
             size += f"{'; ' if size else ''}{plural(unread, 'line')} unread"
         counts = (
             len({e.ident for e in entries}),
-            sum(f.count("journal", boot) for f in found),
+            sum(1 for e in entries if e.no in owners),  # an OOM_RESULT entry is evidence for two rules
             m.keyword_entries.get(boot, 0),
-            sum(1 for e in entries if e.ident == "systemd" and UNIT_RESULT.match(e.text)),
+            sum(1 for e in entries if e.process == "systemd" and UNIT_RESULT.match(e.text)),
         )
-        span = journal_span(entries) if entries else "—"
+        span = journal_span(m.br, entries) if entries else "—"
         rows.append([boot.capitalize(), span, size, *(f"{n:,}" if entries else "—" for n in counts)])
     return rows
 
@@ -6537,17 +7763,20 @@ def id_order(label: str) -> tuple[int, int]:
 
 TEMPLATE_VALUE = re.compile(r"\b(?:0x[0-9a-fA-F]+|[0-9a-fA-F]*\d[0-9a-fA-F]*|[0-9a-fA-F]{8,})\b|\d+")  # numbers
 TEMPLATE_TOKEN = re.compile(f"({PLACEHOLDER.pattern})|{TEMPLATE_VALUE.pattern}")  # a placeholder stays, a number not
+# The values in a message's first word, which names a driver, device, or program: an address and a closing PID, as in
+# QQuickView(0x55ef61d58bd0) and GameThread[4000]:
+TEMPLATE_HEAD = re.compile(r"\b0x[0-9a-fA-F]+|(?<=\[)\d+(?=\]:$)")
 REPEATS = 10  # rows of a repeats or new-message table (most frequent first) and the after-boot table (earliest first)
 
 
 def message_template(text: str) -> str:
-    """Return a message as quoted with numbers and hex values as #, a first word with a letter before a space aside."""
+    """Return a message as quoted with numbers and hex values as #, in a first word with a letter TEMPLATE_HEAD's."""
     quoted = quote(text)
     head, sep, rest = quoted.partition(" ")
     if not (sep and re.search(r"[A-Za-z]", head)):
         head, sep, rest = "", "", quoted
     rest = TEMPLATE_TOKEN.sub(lambda t: t[1] or "#", rest)
-    return head + sep + re.sub(r"#{2,}", "#", rest)  # CPU#3 reads CPU#, not CPU##
+    return TEMPLATE_HEAD.sub("#", head) + sep + re.sub(r"#{2,}", "#", rest)  # CPU#3 reads CPU#, not CPU##
 
 
 def shown_message(text: str, count: int) -> str:
@@ -6560,7 +7789,7 @@ def repeated_groups(m: Model) -> list[list[DmesgEntry]]:
     notes = note_lines(m.others)
     groups: dict[str, list[DmesgEntry]] = {}
     for e in m.br.dmesg:
-        if e.no not in notes and KEYWORD_RE.search(e.text):
+        if e.no not in notes and has_keyword(e.text):
             groups.setdefault(message_template(e.text), []).append(e)
     return sorted((g for g in groups.values() if len(g) > 1), key=lambda g: (-len(g), g[0].no))
 
@@ -6619,8 +7848,8 @@ SOURCES = 10  # sources the source table lists: by tier (source_rows()), then th
 SOURCE_WORDING = (
     (re.compile(f"^(?:{OOM_KILL})"), "OOM killer"),
     (re.compile(f"^{MACHINE_CHECK}"), "machine check"),
-    (re.compile(rf"(?:I/O|{BLOCK_ERRORS}) error,? (?:on )?dev ([\w-]+)"), "block {}"),  # by the device it names
-    (re.compile(r"^[\w ]+ error, dev ([\w-]+), sector "), "block {}"),  # any other blk_errors[] name, as DMESG_WORDING
+    (re.compile(rf"(?:I/O|{BLOCK_ERRORS}) error,? (?:on )?{DEV} ([\w-]+)"), "block {}"),  # by the device it names
+    (re.compile(rf"^[\w ]+ error, {DEV} ([\w-]+), sector "), "block {}"),  # other blk_errors[] names, as DMESG_WORDING
     (re.compile(r"^([\w-]+):? (?:error|warning|info|notice|critical) \(device ([\w-]+)(?::? state [A-Z]+)?\)"),
      "{} ({})"),  # BTRFS, also with its state letters (": state" before 6.9) and as "BTRFS: error … in"; ext4
     (re.compile(r"^\[drm:\S+ \[(\w+)\]\]"), "{} [drm]"),  # [drm:amdgpu_job_timedout [amdgpu]]
@@ -6629,13 +7858,14 @@ SOURCE_WORDING = (
 
 def dmesg_source(text: str) -> str:
     """Return what a dmesg line names as its source."""
-    if SPLAT_LINE.match(text):
+    said = with_login(text)
+    if SPLAT_LINE.match(said):
         return "kernel splat"
     for pattern, name in SOURCE_WORDING:
-        if hit := pattern.search(text):
-            return name.format(*hit.groups())
+        if hit := pattern.search(said):
+            return as_logged(name.format(*hit.groups()))
     head, sep, _ = text.partition(": ")
-    head = head.strip().removesuffix(" (bug)")
+    head = re.sub(r"\[\d+\]$", "", head.strip()).removesuffix(" (bug)")  # the program, not its PID
     if sep and 0 < len(head) <= SOURCE_MAX and head.count(" ") <= 2:
         return head
     return clip(sanitize(text.split(" ", 1)[0]), SOURCE_MAX)  # masked before the cut, which could split an identifier
@@ -6649,10 +7879,10 @@ def source_rows(m: Model) -> tuple[list[list[object]], int]:
     groups: dict[str, list[DmesgEntry]] = {}
     source = ""
     for e in m.br.dmesg:
-        if not (e.text[:1].isspace() and source):
+        if not (continues(e.text) and source):
             source = dmesg_source(e.text.strip())
         groups.setdefault(source, []).append(e)
-    keyword = {s: [e for e in lines if e.no not in notes and KEYWORD_RE.search(e.text)] for s, lines in groups.items()}
+    keyword = {s: [e for e in lines if e.no not in notes and has_keyword(e.text)] for s, lines in groups.items()}
 
     def rank(s: str) -> tuple[int, int, int]:
         """Return a source's sort key: its tier, then the most keyword lines, then its first line."""
@@ -6690,7 +7920,7 @@ def new_messages(m: Model) -> tuple[list[list[object]], int] | None:
     rows: list[list[object]] = []
     for entries in ranked[:REPEATS]:
         message = f"{quote(entries[0].ident)}: {shown_message(entries[0].text, len(entries))}"
-        rows.append([message, f"{len(entries):,}", f"{entries[0].when:%H:%M:%S}", matched_by(owners, entries)])
+        rows.append([message, f"{len(entries):,}", entries[0].stamp, matched_by(owners, entries)])
     return rows, len(ranked)
 
 
@@ -6705,7 +7935,7 @@ def journal_repeats(m: Model) -> tuple[list[list[object]], int]:
     for entries in repeated[:REPEATS]:
         cur = sum(1 for e in entries if e.boot == "current")
         message = f"{quote(entries[0].ident)}: {message_template(entries[0].text)}"
-        rows.append([message, f"{cur:,}", f"{len(entries) - cur:,}", matched_by(owners, entries)])
+        rows.append([message, *boot_counts(m, cur, len(entries) - cur), matched_by(owners, entries)])
     return rows, len(repeated)
 
 
@@ -6743,28 +7973,29 @@ def process_rows(m: Model) -> list[list[object]]:
     keyword: Counter[str] = Counter()
     for e in m.br.journal:
         by_process.setdefault(e.ident, []).extend(owners.get(e.no, []))
-        keyword[e.ident] += e.no not in notes and bool(KEYWORD_RE.search(e.text))
+        keyword[e.ident] += e.no not in notes and has_keyword(e.text)
     procs = journal_processes(m.br)
     rows: list[list[object]] = []
     for name, cur, prev in procs[:PROCESS_ROWS]:
-        rows.append([quote(name), f"{cur:,}", f"{prev:,}", f"{keyword[name]:,}", id_list(by_process.get(name, []))])
+        ids = id_list(by_process.get(name, []))
+        rows.append([quote(name) or "—", *boot_counts(m, cur, prev), f"{keyword[name]:,}", ids])  # a dash for no name
     if rest := procs[PROCESS_ROWS:]:
         cur, prev = sum(r[1] for r in rest), sum(r[2] for r in rest)
         label = Paragraph(escape(plural(len(rest), "more process", "more processes")), sty_td)
         hits = sum(keyword[name] for name, _, _ in rest)
         ids = id_list(i for name, _, _ in rest for i in by_process.get(name, []))
-        rows.append([label, f"{cur:,}", f"{prev:,}", f"{hits:,}", ids])
+        rows.append([label, *boot_counts(m, cur, prev), f"{hits:,}", ids])
     return rows
 
 
 def unit_failure_rows(m: Model) -> list[list[object]]:
     """Return a row per unit failure systemd logged, the first UNIT_ROWS, then one that counts the rest by line."""
     owners = evidence_owners(m, "journal")
-    hits = [(e, hit) for e in m.br.journal if e.ident == "systemd" and (hit := UNIT_RESULT.match(e.text))]
+    hits = [(e, hit) for e in m.br.journal if e.process == "systemd" and (hit := UNIT_RESULT.match(e.text))]
     rows: list[list[object]] = []
     for e, hit in hits[:UNIT_ROWS]:
         owner = id_list(owners.get(e.no, []))
-        manager = "user" if e.pid and e.pid != "1" else "system"  # as redacted_unit_commands() reads a missing PID
+        manager = "user" if e.pid and e.pid != "1" else "system"  # as failed_units() reads a missing PID
         rows.append([quote(hit.group(1)), manager, e.boot, lit(quote(hit.group(2))), f"BR {e.no}", owner])
     if rest := hits[UNIT_ROWS:]:
         nos = [e.no for e, _ in rest]
@@ -6821,16 +8052,16 @@ def cross_checks(m: Model) -> list[list[str]]:
     out += exit_check(m.vj) + tested_check(m.vj, "ry-verify", "VJ") + pairing_checks(m) + install_checks(m)
     out.append(read_check("dmesg lines read as messages or continuations", m.br.dmesg_unparsed))
     out.append(read_check("Journal lines read as entries, continuations, or markers", m.br.journal_unparsed))
-    if pairs := stepped_pairs(m.br):
-        lo, hi = kernel_bounds(pairs)
-        if lo is None or hi is None:
-            agree = "no pair bounds it from below"
-        else:
-            agree = "match" if lo <= hi else "differs: no time fits every pair"
-        label = f"dmesg and journal times of {plural(len(pairs), 'kernel message')} agree on the kernel start"
-        if (left := len(pairable(m.br)) - len(pairs)) > 0:  # stamped before the clock's last step (kernel_step())
+    if pairs := pairable(m.br):
+        stepped = kernel_step(m.br)
+        left = sum(no < stepped for no, _ in pairs)  # stamped before the clock's last step
+        kept = len(pairs) - left
+        label = f"dmesg and journal times of {plural(kept or left, 'kernel message')} agree on the kernel start"
+        if kept and left:
             label += f", {plural(left, 'earlier one')} left out for a clock step"
-        out.append([label, agree])
+        agree = "match" if m.kernel_start else "no pair bounds it from below"  # kernel_step() keeps those that agree
+        why = "a clock step or a sleep that dmesg has lost" if m.clocks.lags else "a clock step"
+        out.append([label, agree if kept else f"all left out for {why}"])
     missing = [SECTION_LABELS[name] for name in SECTION_TITLES.values() if name not in m.br.sections]
     wrong = [f"no {', '.join(missing)}"] if missing else []
     for name in dict.fromkeys(kind for kind, _ in m.br.repeats):  # one clause a section, its lines clipped
@@ -6849,21 +8080,21 @@ def pairing_checks(m: Model) -> list[list[str]]:
         result = "match" if line is None else f"differs: VJ {line}"
         out.append(["ry-verify's root file system is the bug report's (root UUID)", result])
     out += kernel_check(m.br, m.vj)
-    checked, differing = cmdline_rows(m.br, m.vj)
+    checked, differing = m.cmdline
     if checked:
         result = f"differs: VJ {clip(ranges([i.no for i in differing]), RANGES_CLIP)}" if differing else "match"
         out.append([f"ry-verify's kernel command line is the bug report's ({plural(checked, 'token')})", result])
-    if m.kernel_start and m.vj.started and not clock_set_back(m.kernel_start, m.br.captured):
-        early = ran_before_boot(m.kernel_start, m.vj, m.br)
-        result = "match" if early is None else f"differs: {duration_text(early)} before it"
-        # ran_before_boot() can place a run stamped before the kernel start in the boot, read as stamped before a step
-        # forward of the journal's clock that the estimate leaves out (clock_ahead()): name that reading
-        by_step = early is None and before_start(m.kernel_start, m.vj.started.replace(tzinfo=None)) > 0
-        read = ", read as stamped before the journal's clock stepped forward," if by_step else ""
-        out.append([f"ry-verify started{read} after the kernel start of the boot the bug report captures", result])
-    elif not m.kernel_start and m.vj.started and (last := previous_end(m.br)):
-        result = "differs: before it" if m.vj.started.replace(tzinfo=None) <= last else "match"
-        out.append(["ry-verify started after the previous boot's last journal entry", result])
+    began = "the kernel start of the boot the bug report captures"
+    if m.verify_at.side == "before":
+        out.append([f"ry-verify started after {began}", f"differs: {m.verify_at.lead} it"])
+    elif m.vj.started:
+        read = read_stamp(m.br, m.clocks, m.vj.started)
+        if m.clocks.timed:  # a run left open counts as the boot's: name the reading that puts it there
+            how = "by its end" if read.side == "before" else read.how
+            out.append([f"ry-verify started{f', read {how},' if how else ''} after {began}", "match"])
+        elif m.clocks.prior > -math.inf and read.past is not None:
+            result = "match" if read.past else "open: that boot's clock ran ahead"
+            out.append(["ry-verify started after the previous boot's last journal entry", result])
     return out
 
 
@@ -6898,6 +8129,9 @@ def install_checks(m: Model) -> list[list[str]]:
         said = ", ".join(f"{tally[k]:,}{NBSP}{k}" for k in tally)
         result = "match" if found == tally else f"differs: rows give {gave}"
         out.append([f"ry-install run-summary rows match its MATRIX_RENDERED counts ({said})", result])
+    elif ij.rows_cut:
+        lost = f"differs: none before the footer (IJ {ij.footer_no})"
+        out.append(["ry-install's log holds the record that closes its run summary (MATRIX_RENDERED)", lost])
     out += vendor_check(ij, "ry-install", "IJ", m.facts.get("cpu", ""))
     root, whose = install_root(m.br, m.vj, foreign_verify=bool(m.foreign))
     if root and ij.root_uuid:
@@ -6910,11 +8144,11 @@ def install_checks(m: Model) -> list[list[str]]:
         result = "match" if not other else f"differs: IJ {ij.header_no}, {', '.join(other)}"
         are = "are" if len(pairs) > 1 else "is"
         out.append([f"ry-install's {' and '.join(pairs)} {are} ry-verify's ({stated_pair})", result])
-    if m.kernel_start and ij.ended and m.install_order and not m.install_foreign:
-        result = "match" if m.install_order == "before" else "differs: it ended during the boot"
+    if ij.ended and m.install_order:
+        result = "match" if m.install_order == "before" else "differs: it ran during the boot"
         out.append(["ry-install ended before the kernel start of the boot the bug report captures", result])
-    if ij.ended and m.vj.started and not (m.foreign or m.install_foreign):
-        result = "match" if ij.ended <= m.vj.started else f"differs: IJ {ij.footer_no or ij.last_no}"
+    if m.install_first is not None:
+        result = "match" if m.install_first else f"differs: IJ {ij.footer_no or ij.last_no}"
         out.append(["ry-install ended before ry-verify started", result])
     return out
 
@@ -6935,7 +8169,8 @@ def _story_actions(m: Model) -> list[Flowable]:
     out: list[Flowable] = [CondPageBreak(SECTION_ROOM), HPara("sec-3")]
     if not m.actions:
         return [*out, para("The findings call for no action.")]
-    lead = "Fish commands for each action, one per line; tick it in the checklist ({p:act-list}) once its test passes."
+    lead = "Each action with its fish commands, if any, one per line; tick it in the checklist ({p:act-list}) once its "
+    lead += "test passes."
     out.append(para(lead, sty_lead))
     for a in m.actions:
         block = code_block(f"{a.aid} COMMANDS", a.commands) if a.commands else []
@@ -7017,7 +8252,8 @@ class Doc(BaseDocTemplate):
             return
         if frame is not None:
             top = frame._y1 + frame._height  # frame position is only exposed as attributes
-            STATE.h1pos.setdefault(self.page, []).append((heading, (top - frame._y) < HEADING_TOP_BAND))
+            own = flowable.height + flowable.getSpaceAfter()  # below any text it ends lower, by its space before too
+            STATE.h1pos.setdefault(self.page, []).append((heading, top - frame._y < own + 1))
 
 
 def input_data(m: Model) -> list[tuple[Path, bytes]]:
@@ -7173,7 +8409,9 @@ def on_body(canvas: Canvas, doc: BaseDocTemplate) -> None:
     canvas.saveState()
     lead = f"{report_name()} · "
     room = (PW - tally_width(m)) / 2 - 2 * TALLY_GAP - LM - stringWidth(lead, "Plex-SB", 7)  # the machine yields first
-    machine = fit_width(m.facts.get("machine", UNKNOWN_MACHINE), "Plex", 7, room)
+    name = m.facts.get("machine", UNKNOWN_MACHINE)
+    name = name.translate({k: c for k, (c, _) in stand_ins(name, "Plex").items()})  # drawn, not set by esc()
+    machine = fit_width(name, "Plex", 7, room)
     end = draw_runs(canvas, LM, PH - 34, [(lead, "Plex-SB", NAVY), (machine, "Plex", MUTE)])
     section = STATE.page_section.get(doc.page, "Contents")
     canvas.setFont("Plex", 7)
@@ -7219,10 +8457,12 @@ def page_sections(total: int) -> dict[int, str]:
 
 
 def render_figures(m: Model) -> int:
-    """Render every figure the model supports; return how many were drawn."""
-    STATE.charts = boot_figures(m)
-    for key, draw in (("uptime", fig_uptime), ("after", fig_after), ("journal", fig_journal), ("verify", fig_verify)):
-        STATE.charts[key] = draw(m)
+    """Render every figure the model supports, in a brief the uptime strip alone; return how many were drawn."""
+    STATE.charts = {"uptime": fig_uptime(m)}
+    if not STATE.brief:  # Sections 5 to 8 place the others
+        STATE.charts |= boot_figures(m)
+        for key, draw in (("after", fig_after), ("journal", fig_journal), ("verify", fig_verify)):
+            STATE.charts[key] = draw(m)
     return sum(1 for v in STATE.charts.values() if v)
 
 
@@ -7265,17 +8505,16 @@ def stated_zone(date_text: str) -> dt.tzinfo | None:
 
 
 def source_epoch(m: Model) -> int:
-    """Return the embedded PDF date: the capture time, else the ry-verify start, else 0; within 0 and EPOCH_MAX."""
+    """Return the embedded PDF date: the capture time, else the ry-verify start, else 0; never below 0."""
     if m.br.captured:
-        if (zone := stated_zone(m.br.date_text)) is None:
-            same_day = m.vj.started and m.vj.started.date() == m.br.captured.date()
-            zone = m.vj.started.tzinfo if same_day and m.vj.started else dt.UTC
+        # an abbreviated zone takes the ry-verify start's UTC offset, an hour off across a daylight saving change
+        zone = stated_zone(m.br.date_text) or (m.vj.started.tzinfo if m.vj.started else dt.UTC)
         when = m.br.captured.replace(tzinfo=zone)
     elif m.vj.started:
         when = m.vj.started
     else:
         return 0
-    return min(max(int(when.timestamp()), 0), EPOCH_MAX)  # a zone can carry a time just past either end
+    return max(int(when.timestamp()), 0)  # a zone can carry a time to just before 1970, none past EPOCH_MAX
 
 
 def say(message: str) -> bool:
@@ -7344,26 +8583,25 @@ def build(args: argparse.Namespace, font_dir: Path, *, verbose: bool = False) ->
 
     m = load_model(args, log)
     STATE.font_dir = font_dir
-    register_fonts(font_dir)
     out = output_path(args, m)
     target = summary_path(args, out)
     write_outputs(m, out, target, log)
-    log(f"wrote {out} ({STATE.total} pages, {out.stat().st_size:,} bytes)")
-    if target:
-        log(f"wrote {target} ({target.stat().st_size:,} bytes)")
     return out
 
 
 def write_outputs(m: Model, out: Path, target: Path | None, log: Callable[[str], None]) -> None:
     """Lay the report out, write it and the summary to scratch files beside out and target, then replace both."""
     epoch = os.environ.get("SOURCE_DATE_EPOCH")  # ReportLab dates the PDF from it; set for this build only
-    if epoch is None:
-        os.environ["SOURCE_DATE_EPOCH"] = str(source_epoch(m))
     try:
-        tmp = write_scratch(out, ".tmp", render_report(m, log))
+        if epoch is None:
+            with interrupts_deferred():  # set for this process and its children, or for neither
+                os.environ["SOURCE_DATE_EPOCH"] = str(source_epoch(m))
+        pdf, text = render_report(m, log), b""
+        tmp = write_scratch(out, ".tmp", pdf)
         sidecar = None
         if target:
-            sidecar = write_scratch(target, ".json.tmp", (json.dumps(summary(m), indent=1) + "\n").encode())
+            text = (json.dumps(summary(m), indent=1) + "\n").encode()
+            sidecar = write_scratch(target, ".json.tmp", text)
         with interrupts_deferred():  # the PDF replaces its target and is recorded as written, or neither happens
             if INTERRUPTED:  # an interrupt raised inside a callback that Python swallowed
                 raise KeyboardInterrupt
@@ -7374,8 +8612,12 @@ def write_outputs(m: Model, out: Path, target: Path | None, log: Callable[[str],
                 sidecar.replace(target)
                 SCRATCH.remove(sidecar)
                 WRITTEN.append(target)
+        log(f"wrote {out} ({STATE.total} pages, {len(pdf):,} bytes)")  # as written: another program can have moved it
+        if target:
+            log(f"wrote {target} ({len(text):,} bytes)")
     finally:
-        with interrupts_deferred():  # a signal waits, and a failed unlink stops nothing: the epoch is restored
+        DEFERRING.append(True)  # a signal waits, and a failed unlink stops nothing: the epoch is restored
+        with interrupts_deferred(begun=True):
             remove_scratch()
             if epoch is None:
                 os.environ.pop("SOURCE_DATE_EPOCH", None)
@@ -7456,8 +8698,9 @@ def render_report(m: Model, log: Callable[[str], None]) -> bytes:
         log(f"{plural(drawn, 'chart')} rendered")
         return layout(m, log)
     finally:
-        if charts is not None:
-            with interrupts_deferred():  # a signal as it goes, a second one too, waits until it is gone
+        DEFERRING.append(True)  # a signal as the directory goes, a second one too, waits until it is gone
+        with interrupts_deferred(begun=True):
+            if charts is not None:
                 charts.cleanup()
 
 
@@ -7534,14 +8777,15 @@ def finding_summary(f: Finding) -> dict[str, Any]:
 
 
 def install_summary(ij: InstallLog | None) -> dict[str, Any] | None:
-    """Return the ry-install log as the summary lists it: version, profile, mode, verdict, exit, and rows; or None."""
+    """Return the ry-install log as the summary lists it: version, profile, mode, file, verdict, exit, rows; or None."""
     if ij is None:
         return None
     verdict_, exit_text = ij.status
     code = ij.footer.get("exit_code")
     return {
-        "version": ij.meta("version"), "profile": ij.meta("profile"), "mode": ij.meta("mode"), "result": verdict_,
-        "exit": exit_text, "exit_code": code if type(code) is int else None, "rows": ij.tally,
+        "version": ij.meta("version"), "profile": ij.meta("profile"), "mode": ij.meta("mode"),
+        "file": ij.target or None, "result": verdict_, "exit": exit_text,
+        "exit_code": code if type(code) is int else None, "rows": ij.tally,
     }  # fmt: skip
 
 
@@ -7559,7 +8803,7 @@ def read_summary(path: Path) -> dict[str, Any]:
     ok = isinstance(findings, list) and data.get("schema") == SUMMARY_SCHEMA and all(
         isinstance(f, dict) and all(isinstance(f.get(k), str) for k in ("id", "key", "title"))
         and f.get("severity") in FINDING_LEVELS for f in findings
-    ) and isinstance(data.get("ry_install") or {}, dict)  # fmt: skip  # install_file() reads its mode
+    ) and isinstance(data.get("ry_install") or {}, dict)  # fmt: skip  # install_file() and other_file() read it
     if not ok:
         msg = f"--compare {path}: not a build_report.py summary of schema {SUMMARY_SCHEMA}"
         raise InputError(msg)
@@ -7575,6 +8819,9 @@ def output_path(args: argparse.Namespace, m: Model) -> Path:
     if any(same_file(out, p) for p in input_paths(args)):  # the default name can match an input too
         msg = f"the output {out} is an input"
         raise OSError(msg)
+    if args.compare and same_file(out, args.compare):  # or the summary it is compared with
+        msg = f"the output {out} is the --compare summary"
+        raise OSError(msg)
     writable_dir(out)
     return out
 
@@ -7587,8 +8834,8 @@ def silence(stream: TextIO) -> None:
 
 
 INTERRUPTED: list[int] = []  # the signals received; write_outputs() checks before the PDF replaces its target
-# Set while a scratch file or the chart directory is made, outputs replace their targets, cleanup runs, or the run
-# is over: an interrupt waits.
+# Set while a scratch file or the chart directory is made, SOURCE_DATE_EPOCH is set, no_matplotlibrc() changes or
+# restores what matplotlib reads, outputs replace their targets, cleanup runs, or the run is over: an interrupt waits.
 DEFERRING: list[bool] = []
 WRITTEN: list[Path] = []  # the PDF, then the summary, once each has replaced its target; an interrupt leaves them
 SCRATCH: list[Path] = []  # the scratch files not yet renamed over their targets, which cleanup and interrupts unlink
@@ -7597,9 +8844,14 @@ SIGNALS = tuple(getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGHUP") if h
 
 
 @contextlib.contextmanager
-def interrupts_deferred() -> Generator[None]:
-    """Run the block with interrupts deferred: one that arrives meanwhile raises KeyboardInterrupt when it ends."""
-    DEFERRING.append(True)
+def interrupts_deferred(*, begun: bool = False) -> Generator[None]:
+    """Run the block with interrupts deferred: one that arrives meanwhile raises KeyboardInterrupt when it ends.
+
+    A finally block begins the deferral itself, with DEFERRING.append(True) as its first call: an interrupt in the calls
+    it takes to enter this one would raise at once and skip the cleanup.
+    """
+    if not begun:
+        DEFERRING.append(True)
     try:
         yield
     finally:
@@ -7641,11 +8893,12 @@ def main(argv: list[str] | None = None) -> int:
     args = _ARGS if argv is None and _ARGS is not None else parser.parse_args(argv)
     check_args(parser, args)
     handlers, hook = [(signum, signal.getsignal(signum)) for signum in SIGNALS], sys.unraisablehook
+    # a signal ignored at startup, by nohup or for a shell's & job, stays so
+    taken = [signum for signum, handler in handlers if handler is not signal.SIG_IGN]
     try:
         try:  # a signal that interrupt() takes as the handlers go in exits 130 too
-            for signum, handler in handlers:
-                if handler is not signal.SIG_IGN:  # ignored at startup, by nohup or for a shell's & job: kept
-                    signal.signal(signum, interrupt)
+            for signum in taken:  # an if in here would let one escape this try: from Python 3.13, at its jump back
+                signal.signal(signum, interrupt)
             sys.unraisablehook = unraisable
             code = run(args)
         except KeyboardInterrupt:
@@ -7710,8 +8963,10 @@ def same_file(a: Path, b: Path) -> bool:
 def check(args: argparse.Namespace) -> int:
     """Parse the inputs and run the parser cross-checks; report on stderr and return EXIT_OK."""
     br, vj, ij = parse_inputs(args)
-    checks = [row for row in cross_checks(analyze(br, vj, ij)) if row[1] == "match" or row[1].startswith("differs")]
-    differing = [row for row in checks if row[1] != "match"]
+    rows = cross_checks(analyze(br, vj, ij))
+    said = [row for row in rows if row[1] != "match"]  # one that neither matches nor differs is not counted
+    differing = [row for row in said if row[1].startswith("differs")]
+    matching = len(rows) - len(said)
     logs = (
         (plural(len(br.dmesg), "dmesg line"), br.dmesg_unparsed, "dmesg line"),
         (plural(len(br.journal), "journal entry", "journal entries"), br.journal_unparsed, "journal line"),
@@ -7720,10 +8975,10 @@ def check(args: argparse.Namespace) -> int:
     install = f"; ry-install {ij.meta('version')} with {plural(len(ij.rows), 'run-summary row')}" if ij else ""
     say(
         f"inputs ok ({len(br.sections)} bug-report sections, {read}; ry-verify {vj.meta('version')} with "
-        f"{plural(len(vj.items), 'result')}{install}; cross-checks: {len(checks) - len(differing)} of {len(checks)} "
-        "match)"
+        f"{plural(len(vj.items), 'result')}{install}; cross-checks: {matching} of "
+        f"{matching + len(differing)} match)"
     )
-    for name, result in differing:
+    for name, result in said:
         say(plain(f"cross-check: {name}: {result}"))
     return EXIT_OK
 
@@ -7738,6 +8993,7 @@ def run(args: argparse.Namespace) -> int:
     if args.verbose:
         say(f"setup: fonts in {font_dir}; {library_versions()}")
     try:
+        register_fonts(font_dir)  # ahead of the analysis: pasteable() looks up what they can print
         if args.check:
             return check(args)
         out = build(args, font_dir, verbose=args.verbose)
