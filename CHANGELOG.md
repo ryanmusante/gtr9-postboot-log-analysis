@@ -1,44 +1,75 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+[README](README.md) · [Analysis guide (PDF)](README.pdf) · [Unreleased](#unreleased) · [Latest release](#7430---2026-12-30)
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Versions are MAJOR.MINOR.PATCH. There is no entry for 7.24, 7.26 to 7.29, 7.37
-or 7.38. A release that was not published on its own has the date and link of
-the next one. The last changes of 6.0.0 were first published with 7.0.0, and
-those of 7.0.0 with 7.1.0.
+## Release index
+
+| History | Releases | Entries | Changes to look for |
+|---|---|---:|---|
+| [December 2026](#7430---2026-12-30) | 7.43.0 to 7.35.0 | 7 | [Installation evidence](#7350---2026-12-01), [drive health](#7420---2026-12-22) and [display timeouts](#7430---2026-12-30) |
+| [November 2026](#7340---2026-11-26) | 7.34.0 to 7.10.0 | 30 | [Incomplete verification](#7320---2026-11-21) and [boot pairing](#7140---2026-11-12) |
+| [October 2026](#792---2026-10-28) | 7.9.2 to 5.0.0 | 18 | [JSON comparisons](#790---2026-10-27), [timelines](#700---2026-10-07) and [input logs](#600---2026-10-04) |
+
+Entries follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and use `MAJOR.MINOR.PATCH`.
+Select a version heading for its GitHub comparison or the earliest source tree.
+
+**Publication history.** Versions 7.24, 7.26 through 7.29, 7.37 and 7.38 have no entries.
+Versions published together share a date and comparison link. The final changes
+to 6.0.0 first shipped with 7.0.0. The final changes to 7.0.0 first shipped with 7.1.0.
+
+**Release dates.** The builder’s [7.35.0](#7350---2026-12-01) header dates that release to December 1.
+The linked GitHub commit is dated December 2.
 
 ## [Unreleased]
 
+These changes affect documentation only. The builder remains at 7.43.0 and attaches original logs by default.
+
 ### Added
 
-- Add to the README's Quick Start the commands that clone the repository.
+- Add a final-page checklist for PDF attachments, metadata and visible details.
+- [Quick start](README.md#quick-start) includes clone commands, a two-log example
+  and a separate step for adding an installation log. Each capture now uses a private directory outside the checkout.
+- [Comparison examples](README.md#comparing-runs) keep the baseline and current
+  results in separate files.
+- [Sharing checks](README.md#check-a-sharing-copy) inspect embedded files and
+  PDF metadata. The repeat-build test compares both PDF and JSON output.
+- Month and topic links make earlier releases easier to locate.
 
 ### Changed
 
-- Make the [guide](README.pdf) a PDF/X-4 file for print, with page numbers in
-  place of links.
-- Use the terms capture and filesystem consistently in the README and the
-  guide.
+- The first build example checks the inputs before generating a report with
+  `--no-attach`. It explains how to review an `open` or `differs` result.
+- The [print guide](README.pdf) uses a visual explanation of log selection,
+  bookmarks and page references. The README and guide consistently use
+  “capture” and “filesystem.”
+- The [verification procedure](README.md#verify) lists the expected attachment
+  count for each set of inputs, including a separate attachment-free build.
+- Long lists of fixes are grouped by subject within each release.
 
 ### Fixed
 
-- Say in the README and the guide that `--brief` leaves out the cross-checks
-  and that the verdict can read `Healthy` without a log of the previous boot.
-- Say that `cachyos-bugreport.sh` redacts your login only when run with
-  `sudo`.
-- Say in the README and the guide that a Python module that does not load
-  exits `3`.
-- Correct the README on exit code `1`, the evidence on a card and a journal
-  without a readable line.
-- Say in the README and the guide what a post-hook is, where the checklist's
-  commands stand and that ry-verify still logs its footer after a failed
-  write.
-- Say in the guide what to do when systemd-resolved cannot read its drop-ins.
-- Correct entries of this changelog from 7.0.0 to 7.43.0, and name the
-  releases that first published the last changes of 6.0.0 and 7.0.0.
+- Explained the difference between a missing primary input and an unreadable
+  comparison baseline, and why a machine-name mismatch can still produce comparison results.
+- Clarified that `--brief` omits cross-checks and can still attach the raw logs.
+- Explained how `Healthy` can coexist with `LOW` findings or an empty
+  previous-boot journal section.
+- Documented why login redaction requires invoking `cachyos-bugreport.sh`
+  through `sudo`.
+- Distinguished module import failures (exit `3`) from build and input-format
+  errors (exit `1`).
+- Clarified evidence limits on finding cards and the display of journal boots
+  with no readable entries.
+- Defined a post-hook, located commands in report section 3 and documented
+  how ry-verify can still write its footer after a failed log write.
+- Explained what to do when systemd-resolved cannot read its drop-ins.
+- Corrected earlier entries from 7.0.0 through 7.43.0 and identified the first
+  publications of the last changes to 6.0.0 and 7.0.0.
 
 ## [7.43.0] - 2026-12-30
+
+The report flags KWin and device timeouts, preserves evidence from interrupted installations and distinguishes an untested fix from a resolved issue.
+
+[Findings](#findings-and-evidence) · [Timing](#boot-timing-and-sleep) · [Recovery](#action-order-and-recovery) · [Layout](#charts-and-page-layout) · [Security](#security)
 
 ### Added
 
@@ -73,6 +104,8 @@ those of 7.0.0 with 7.1.0.
 
 ### Fixed
 
+#### Findings and evidence
+
 - Report the failures of an interrupted or killed ry-install run as a `MED`
   finding, instead of calling the system `Healthy`, and its warnings as a
   `LOW` one.
@@ -92,6 +125,9 @@ those of 7.0.0 with 7.1.0.
   entries.
 - Count earlier findings as not compared, not as resolved, in more cases that
   `--compare` cannot judge, such as a headset check without a headset.
+
+#### Boot timing and sleep
+
 - Leave open whether a run stamped after the capture, or more than five minutes
   after it for ry-verify, belongs to the captured boot.
 - Place runs and findings correctly in more cases where daylight saving time
@@ -102,6 +138,9 @@ those of 7.0.0 with 7.1.0.
   the tasks.
 - Give the userspace time as a lower bound (≥) when a deep sleep or
   hibernation hides whether a pause ended the boot's burst.
+
+#### Action order and recovery
+
 - List the backup of a failing drive first on the checklist, and the
   ry-install rerun before the ry-verify run that checks it.
 - Rate a restart or regulatory domain that ry-install missed `INFO`, not `LOW`,
@@ -120,6 +159,9 @@ those of 7.0.0 with 7.1.0.
 - List the numbered manual and recovery steps of ry-install in Section 9.3.
 - Say in Section 9 when the log of a single-file ry-install run was cut, and
   in Section 9.2 how many `FAIL` and `WARN` records a log lacks at least.
+
+#### Hardware and message classification
+
 - Give every drive that inxi lists a row in the system health table, and the
   fan speeds their unit.
 - Stop labeling a stale `root=UUID=` in a boot entry `[root UUID]`, as if it
@@ -134,6 +176,9 @@ those of 7.0.0 with 7.1.0.
   explanations of Wi-Fi firmware timeouts and truncated workqueue names.
 - Call a stretch without dmesg output a pause throughout the report, and mark
   a cross-check that settles nothing as `open`.
+
+#### Charts and page layout
+
 - Keep the ry-verify diamond visible on the uptime strip when the run and the
   bug-report capture lie close together.
 - Correct the labels of chart axes: no time before the kernel start, no stray
@@ -144,6 +189,9 @@ those of 7.0.0 with 7.1.0.
   action's title in Section 3 nearer to its own commands.
 - Draw the same charts when `MPL_IGNORE_SYSTEM_FONTS` is set, which hid IBM
   Plex Sans from matplotlib 3.11.
+
+#### Build failures and settings
+
 - Name the file in the message when a full disk or temporary directory stops a
   build.
 - Give the reason and, if known, the file when an installed Python module does
@@ -152,6 +200,9 @@ those of 7.0.0 with 7.1.0.
   damaged font.
 - Restore the ReportLab settings that a calling program had at the call, so
   that its later PDFs keep their date and font.
+
+#### Documentation
+
 - Correct the README and the guide on `--check`, finding keys, sleeps in the
   dmesg chart, redacted names and display limits.
 - Correct the guide on the cover's unit failures, the installation findings
@@ -172,6 +223,8 @@ those of 7.0.0 with 7.1.0.
   after an ellipsis, and after another one's zone and a hyphen.
 
 ## [7.42.0] - 2026-12-22
+
+The report flags failed SMART health tests and missing verification records. The verdict now accounts for unreadable logs.
 
 ### Added
 
@@ -195,6 +248,8 @@ those of 7.0.0 with 7.1.0.
 
 ### Fixed
 
+#### Log coverage and parsing
+
 - Call a system `Healthy` only when dmesg and the journal were read in full,
   and name what could not be read.
 - Report a failed ry-install run also when its log was cut short, going by the
@@ -209,6 +264,9 @@ those of 7.0.0 with 7.1.0.
   and tell programs tagged `kernel` from the kernel.
 - Place ry-verify and ry-install runs in the right boot, or in none, after
   clock or time zone changes, and say why in Appendix B.2.
+
+#### Units and devices
+
 - Count each failed unit once, also one just before a power cut, and rate
   every D-Bus-activated one with a redacted name `INFO`.
 - List a failed start attempt before this boot as a watch item
@@ -219,6 +277,9 @@ those of 7.0.0 with 7.1.0.
   power into `aer-firmware`, `fan-speed` and `usb-lpm`.
 - Give a missing default audio device that is not a Bluetooth one an `INFO`
   finding of its own (`audio-default`).
+
+#### Actions and retries
+
 - Advise a reboot or manual step where a rerun would skip the change or fail,
   and a rerun where ry-install 7.312.0 or later retries it.
 - Put the reboot last on the checklist, and call a deferred step done once a
@@ -229,12 +290,18 @@ those of 7.0.0 with 7.1.0.
   first command of a fix that is cut to fit.
 - Correct the advice on storage errors, crashes without a core dump, JACK
   servers and zswap.
+
+#### Comparisons and verification
+
 - Make `--compare` count earlier findings that this run could not check as not
   compared, with the reason, not as resolved.
 - Compare `--install-file` findings only for the same file, which the JSON
   summary names as `file` in `ry_install`.
 - Show a ry-verify run as stopped, with the reason, when a startup check
   refused it.
+
+#### System facts and timing
+
 - Take the machine's name from its board where inxi gives none, as on the GTR9
   Pro, and leave out parts given as `N/A`.
 - Correct the kernel start, pauses and times of runs after hibernation, long
@@ -245,12 +312,18 @@ those of 7.0.0 with 7.1.0.
   entries correctly after a year of uptime.
 - Count partition, SATA, exFAT and NTFS lines under Storage, and group
   messages that differ only in a PID or address.
+
+#### Fonts and layout
+
 - Fall back to IBM Plex Sans, then to `U+FFFD`, for characters that a font
   lacks, instead of dropping them.
 - Show 52 characters of a cover tile's detail, and at most 26 line ranges in a
   Record cell (13 past line 9,999) and 20 in a Lines cell past line 999,999.
 - Stop long table rows from failing the build, wide numbers from breaking and
   figure labels from overlapping.
+
+#### Builds and exit codes
+
 - Exit `1` if unbuffered `--help` or `--version` output is lost and `3` if
   ReportLab cannot read a module file, and report a deleted start directory in
   one line.
@@ -278,6 +351,8 @@ those of 7.0.0 with 7.1.0.
 
 ## [7.41.0] - 2026-12-16
 
+The report checks boot identity more closely and recommends a manual fix when a repeated single-file update would leave the problem in place.
+
 ### Changed
 
 - Extend the tested versions to ry-verify 7.265.0 to 7.311.0 and ry-install
@@ -290,6 +365,8 @@ those of 7.0.0 with 7.1.0.
   directories (exit `1`).
 
 ### Fixed
+
+#### Pairing, findings and actions
 
 - Stop taking findings from some ry-verify logs of an earlier boot or another
   kernel command line.
@@ -307,6 +384,9 @@ those of 7.0.0 with 7.1.0.
   for user units with redacted names.
 - Count earlier findings of a now skipped ry-install step as not compared
   under `--compare`, not as resolved.
+
+#### Timing and missing evidence
+
 - Estimate the kernel start after more kinds of clock change, and keep the
   timeline and charts in order.
 - Count a late Wi-Fi association as part of the boot when a slow disk
@@ -315,6 +395,9 @@ those of 7.0.0 with 7.1.0.
   Section 4.2's journal columns for abnormal resets.
 - Say in Appendix B.2 and `--check` which sections a joined bug report
   repeats; only the first copy is read.
+
+#### Message and record parsing
+
 - Group more disk errors by device in Section 6.2, and name the system manager
   for unit failures without a PID in Section 7.6.
 - Read older journal entries of February 29, inxi items numbered from 100 up
@@ -323,6 +406,9 @@ those of 7.0.0 with 7.1.0.
   record that a full disk cut short.
 - Cut ry-install results and verdicts at 40 characters, and handle malformed
   rows and huge messages faster.
+
+#### Imports, output paths and signals
+
 - Exit `3`, not `1`, when a module that matplotlib or svglib needs is missing,
   and name its pacman package.
 - Report a malformed `--compare` summary or ReportLab setting in one line
@@ -331,6 +417,9 @@ those of 7.0.0 with 7.1.0.
   directory such as `/tmp`.
 - Exit `130` on a Ctrl-C at startup, and restore a calling program's signal
   handlers and svglib limits.
+
+#### Documentation and report text
+
 - Correct small errors in the report's wording, order and page links, such as
   `120 s` for 2 min.
 - Correct in the README which machine IDs and serials are masked, and that
@@ -357,6 +446,8 @@ those of 7.0.0 with 7.1.0.
 
 ## [7.40.0] - 2026-12-09
 
+The report handles incomplete boots, colliding attachment names and output errors more consistently.
+
 ### Changed
 
 - Extend the tested versions to ry-verify 7.265.0 to 7.310.0, ry-install
@@ -366,6 +457,8 @@ those of 7.0.0 with 7.1.0.
 
 ### Fixed
 
+#### Boot identity and storage
+
 - Count the Btrfs error that forces a file system read-only as a storage
   error, and list more Btrfs lines by device.
 - Recognize a ry-verify log of an earlier boot even when the bug report's date
@@ -374,6 +467,9 @@ those of 7.0.0 with 7.1.0.
   failing steps for an interrupted run that had none.
 - Count findings this run cannot check as not compared under `--compare`, and
   name another machine only if both runs name theirs.
+
+#### Reported evidence
+
 - Show a dash, not `0` or a clean check, where dmesg lost the boot or no line
   of a log could be read.
 - Fix boot, shutdown and warning times in more cases, such as after a clock
@@ -385,6 +481,9 @@ those of 7.0.0 with 7.1.0.
 - Keep every input attached to the PDF when filenames collide.
 - Count a finding's inxi lines as evidence in the JSON summary, as its card
   does.
+
+#### Output, configuration and signals
+
 - Exit as documented, not `120`, when messages cannot be written, and `1` when
   `--help` or `--version` cannot print.
 - Exit `2` for `--out` or `--json` ending in `/.` or `/..` and for a
@@ -1156,6 +1255,8 @@ those of 7.0.0 with 7.1.0.
 - Remove Section 6.4, its `sed` commands and all counts of unclassified lines.
 
 ## [7.1.0] - 2026-10-10
+
+[Findings](#findings-and-evidence) · [Timing](#boot-timing-and-sleep) · [Recovery](#action-order-and-recovery) · [Layout](#charts-and-page-layout) · [Security](#security)
 
 ### Added
 

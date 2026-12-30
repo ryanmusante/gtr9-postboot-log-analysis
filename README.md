@@ -1,57 +1,152 @@
 # gtr9-postboot-log-analysis
 
-**Version 7.43.0** · [Changelog](CHANGELOG.md) · [Post-boot log analysis guide (PDF)](README.pdf)
+**Version 7.43.0** · [Changelog](CHANGELOG.md) · [Post-boot analysis guide (PDF)](README.pdf) · [MIT license](LICENSE)
 
-Build a post-boot report for a GTR9 Pro running CachyOS. `build_report.py` reads `cachyos-bugreport.log`, a [ry-verify](https://github.com/ryanmusante/ry-verify) JSONL log and an optional [ry-install](https://github.com/ryanmusante/ry-install) JSONL log. It contains analysis rules and computes results from the inputs. No results are embedded in the script.
+Turn a CachyOS boot capture and a full [ry-verify](https://github.com/ryanmusante/ry-verify) log into a PDF for the Beelink GTR9 Pro. Each actionable finding points to evidence, a next step and a way to confirm the fix. Add a [ry-install](https://github.com/ryanmusante/ry-install) log to trace an installation or a single-file update.
 
-The report opens with findings, evidence and actions, followed by system health, boot timing, dmesg, the journal, verification and, if supplied, installation results.
+[Quick start](#quick-start) · [Compare runs](#comparing-runs) · [Requirements](#requirements) · [Options](#usage) · [Exit codes](#exit-codes) · [Troubleshooting](#troubleshooting)
 
-**Inside the PDF.** The guide explains which logs belong together, how to read incomplete comparisons and how the boot timeline handles clock changes. Sections 8 and 9 cover evidence and privacy limits. The guide is a PDF/X-4 file for print, so page numbers and bookmarks take the place of links.
+| I want to… | Start here |
+|---|---|
+| Check which logs belong together | [Pairing](#pairing) and [cross-checks](#cross-checks) |
+| Understand a result | [Read the report](#the-report) and [trace the evidence](#quotes-and-actions) |
+| Check whether an issue was resolved | [JSON summary](#json-summary) and [comparing runs](#comparing-runs) |
+| Decide what to share | [Privacy and reliability](#privacy-and-reliability) |
+| Inspect the analysis | [Parsing](#parsing), [rules](#rules), [counts](#counting) and [boot timeline](#boot-timeline) |
+
+[build_report.py](build_report.py) computes results from your logs. The [PDF guide](README.pdf) explains input selection, boot timing and incomplete comparisons. Use the checklist on its last page before sharing a generated report.
 
 ## Quick Start
 
 > [!WARNING]
-> The **generated report** embeds the original logs, including unmasked identifiers, unless you pass `--no-attach`. Review the visible text before sharing. The [documentation PDF](README.pdf) is a separate guide.
->
-> Run `cachyos-bugreport.sh` with `sudo`. Only then does it redact your login. Answer **no** when it offers to upload the log.
+> **Keep raw logs private.** By default, the builder embeds the original files in both full and brief reports. The example uses `--no-attach` to leave them out. The PDF title can identify your machine and its subject lists the input filenames. [Check the exact copy you plan to share](#check-a-sharing-copy).
+
+### 1. Prepare the builder
+
+Use fish on CachyOS as a regular user. If you already have the repository, open the directory containing `build_report.py` and skip the clone. Check the [requirements](#requirements) before installing packages.
 
 ```fish
 git clone https://github.com/ryanmusante/gtr9-postboot-log-analysis.git ~/src/gtr9-postboot-log-analysis
-cd ~/src/gtr9-postboot-log-analysis
-sudo pacman -Syu --needed python-reportlab python-matplotlib python-svglib python-pillow ttf-ibm-plex
-chmod +x build_report.py
-sudo cachyos-bugreport.sh
-~/src/ry-verify/ry-verify.fish --verify
-./build_report.py --bugreport cachyos-bugreport.log \
-    --verify (path sort ~/ry-install/logs/*/verify-*.jsonl)[-1] \
-    --install (path sort ~/ry-install/logs/*/install-2*.jsonl)[-1]
+and cd ~/src/gtr9-postboot-log-analysis
 ```
 
-From `chmod` on, run these commands in the directory containing `build_report.py`. The builder writes `post-boot-log-analysis-<capture date>.pdf` there. A later report for the same capture date overwrites the first. Use `--out` to keep both. If the builder produces no PDF, check the error message and [exit code](#exit-codes).
+Check the interpreter and package versions. If they meet the [requirements](#requirements), skip the upgrade.
 
-**Read the report.** Start with the verdict and the action checklist on the cover. Work through the actions in order and confirm each with its completion test. See [The Report](#the-report).
+```fish
+python --version
+pacman -Q python-reportlab python-matplotlib python-svglib python-pillow ttf-ibm-plex
+```
 
-**Log paths.** `cachyos-bugreport.sh` writes `cachyos-bugreport.log` to the current directory. The example runs `~/src/ry-verify/ry-verify.fish`, where ry-verify's README clones the script. Both ry-verify and ry-install log to `~/ry-install/logs/<date>/`.
+```fish
+# DANGER  This performs a full system upgrade.
+sudo pacman -Syu --needed python-reportlab python-matplotlib python-svglib python-pillow ttf-ibm-plex
+```
 
-**Installation log.** `install-2*.jsonl` matches the logs of full installs and leaves out the `install-file-*.jsonl` logs of single-file redeploys. `--install` takes both kinds. To omit report section 9, remove the `--install` line and the trailing backslash on the preceding line.
+From the directory containing the script, save its absolute path. Keep using this fish session for the rest of the quick start. Stop if setup fails or the version differs from the guide.
 
-**Alternative setup.** Install `uv` with pacman and use `uv run build_report.py` with the same options. It installs the Python dependencies in place of the pacman packages and needs no executable bit. The fonts still come from `ttf-ibm-plex`.
+```fish
+set -l builder "$PWD/build_report.py"
+python "$builder" --version
+```
+
+```text
+build_report.py 7.43.0
+```
+
+Alternatively, install `uv` and `ttf-ibm-plex` with pacman. Substitute `uv run "$builder"` for `python "$builder"` in the examples. This resolves the Python dependencies on demand.
+
+### 2. Capture one boot
+
+Keep the raw inputs outside the repository. Create a private working directory for each run. Save the printed path if you plan to [compare runs](#comparing-runs). If you have both logs already, copy the capture here as `cachyos-bugreport.log` and continue with [input selection](#3-select-the-inputs).
+
+```fish
+set -l run_dir (mktemp -d "$HOME/gtr9-report.XXXXXXXX")
+and cd "$run_dir"
+and pwd
+```
+
+Run the [CachyOS capture script](https://github.com/CachyOS/CachyOS-Settings/blob/master/usr/bin/cachyos-bugreport.sh) through `sudo` so it can redact your login. Answer **no** to the upload prompt. Keep the capture and verification on the same boot. The example assumes that [ry-verify](https://github.com/ryanmusante/ry-verify#quick-start) is ready in `~/src/ry-verify`. Run the verifier as your regular user.
+
+```fish
+sudo cachyos-bugreport.sh
+and test -r cachyos-bugreport.log
+and sudo -v
+and fish ~/src/ry-verify/ry-verify.fish --verify
+```
+
+A verification failure can still produce a useful log. Check the path printed by ry-verify. Its `--check` mode produces a different log that the builder rejects.
+
+### 3. Select the inputs
+
+Use the exact verification path printed by ry-verify. If you need to locate the file, the commands below list up to five candidates in filename order. Paste the full absolute path without quotes at the prompt. Check the date and time, especially after a clock change or a reboot.
+
+```fish
+set -l logs ~/ry-install/logs/*/verify-*.jsonl
+if set -q logs[1]
+    path sort $logs | tail -n 5
+end
+```
+
+```fish
+set -l inputs
+read -l -P 'Verification JSONL path > ' vj
+and test -f "$vj"
+and test -r "$vj"
+and set inputs --bugreport cachyos-bugreport.log --verify "$vj"
+and printf '%s\n' $inputs
+```
+
+Stop if the paths do not print. Correct the selection before continuing.
+
+**Optional installation history.** Skip this block for a two-log report. Choose one log from `~/ry-install/logs/<date>/` for this system. Full installations use `install-2*.jsonl` and single-file updates use `install-file-*.jsonl`. To change or remove the installation log, recreate `inputs` using the previous block first.
+
+```fish
+read -l -P 'Installation JSONL path > ' ij
+and test -f "$ij"
+and test -r "$ij"
+and set -a inputs --install "$ij"
+and printf '%s\n' $inputs
+```
+
+### 4. Check the inputs and build
+
+```fish
+python "$builder" $inputs --check
+echo $status
+```
+
+| Check result | Decision |
+|---|---|
+| Nonzero exit | Stop and use [exit codes](#exit-codes) to diagnose the failure. |
+| `differs` | Check the named discrepancy. Reselect mismatched logs before building. |
+| `open` | Confirm the boot and machine independently. The evidence cannot settle this check. |
+| All reported checks match | Confirm the intended log paths. A check can be absent when a source lacks the relevant field. |
+
+A successful check writes no report. Use a fresh output path to avoid replacing an earlier build.
+
+```fish
+python "$builder" $inputs --no-attach --out report.pdf
+```
+
+The builder prints the absolute PDF path on stdout. Reusing `report.pdf` replaces it. Without `--out`, the default filename depends on the [capture date](#usage).
+
+Start with the [cover verdict](#read-the-cover). Review the evidence before following the checklist. Section 3 can include commands based on paths and suggestions from the logs. Confirm each target, especially before installing packages, changing permissions or rebooting.
 
 ## Requirements
 
 | Requirement | Detail |
 |---|---|
-| OS | CachyOS or Arch Linux with its own packages (Python 3.14 and fish 4.10). Only the CachyOS package `cachyos-settings` ships `cachyos-bugreport.sh`. On Arch, copy the bug report and the logs from a CachyOS system. |
-| Python | 3.12 or newer. Tested with 3.12, 3.13 and 3.14, which build a byte-identical PDF where they link the same zlib build. |
-| Libraries | At least ReportLab 5.0, matplotlib 3.11, svglib 2.2 and Pillow 12. Tested up to ReportLab 5.2, matplotlib 3.11, svglib 2.6 and Pillow 13. |
-| Fonts | The 9 IBM Plex TTF files named at the top of the script. Install `ttf-ibm-plex` on CachyOS and Arch or `fonts-ibm-plex` on Debian. |
+| Platform | Capture on CachyOS with `cachyos-settings`. To build on Arch Linux, copy the capture and logs from CachyOS. The examples use fish. The project records Python 3.14 and fish 4.10 for its distribution setup. |
+| Python | 3.12 or later. The project reports byte-identical PDFs with 3.12, 3.13 and 3.14 when zlib and the other [build inputs](#privacy-and-reliability) match. |
+| Python packages | The [script](build_report.py) requires ReportLab 5.0+, matplotlib 3.11+, svglib 2.2+ and Pillow 12+. The project records tests through 5.2, 3.11, 2.6 and 13 respectively. |
+| Fonts | All nine IBM Plex TTF files in `FONT_FILES` must be readable in one directory. Use `ttf-ibm-plex` on CachyOS or Arch and `fonts-ibm-plex` on Debian. |
 | Bug report | Tested with `cachyos-settings` 1:1.4.1-1, 1:1.4.9-1 and 1:1.5.0-1. The tests also cover the layout and redactions of 1.4.2 to 1.4.8. |
 | ry-verify log | Tested with ry-verify 7.265.0 to 7.313.0. |
-| ry-install log | Tested with ry-install 7.304.0 to 7.313.0. |
+| ry-install log | Optional. Tested with 7.304.0 through 7.313.0. Coverage for 7.304.0 and 7.305.0 used the log formats defined in their source. |
 | Action commands | Report section 3 uses fish, `sudo`, `systemctl`, `journalctl` and `coredumpctl`. The Wi-Fi P2P task also needs `nmcli` and the failing-drive task `smartctl`. The JACK server task and the command for a missing package use `pacman`. |
-| Lint | ruff and ty, for [Verify](#verify) only. |
+| Validation tools | Poppler for PDF inspection. Ruff and ty for source checks. See [Verify](#verify). |
 
-**Tested versions.** The [cross-checks](#cross-checks) flag a ry-verify or ry-install log outside its range. A bug report states no `cachyos-settings` version, so the builder checks only its seven sections. Section 2 of the [guide](README.pdf) lists the tested library, ruff and ty versions.
+**Compatibility.** The [cross-checks](#cross-checks) flag tool logs outside the listed ranges. A capture omits the `cachyos-settings` version, so the builder checks for the seven expected sections. See the [guide](README.pdf) for the recorded library and lint tool versions.
 
 ## Usage
 
@@ -61,51 +156,53 @@ Only the PDF's path, `--help` and `--version` go to stdout. Messages, the `--che
 |---|---|
 | `--bugreport PATH` | Required. The log that `cachyos-bugreport.sh` writes. |
 | `--verify PATH` | Required. The JSONL log of a ry-verify `--verify` run (`verify-*.jsonl`). The builder refuses a `--check` log. |
-| `--install PATH` | The JSONL log of a ry-install run, `install-2*.jsonl` or `install-file-*.jsonl`. It adds report section 9 and its findings. |
+| `--install PATH` | The JSONL log of a ry-install run, `install-2*.jsonl` or `install-file-*.jsonl`. It contributes findings in both editions and adds section 9 in the full report. |
 | `--out PATH` | The output PDF. The default is `./post-boot-log-analysis-<capture date>.pdf`. Without a readable capture date, the name takes the date of the ry-verify start, else `undated`. |
-| `--brief` | Build only the cover, the contents page and report sections 1 to 3, about six pages for paper. It leaves out the [cross-checks](#cross-checks), so run `--check` first. The default name ends in `-brief.pdf`. |
+| `--brief` | Build only the cover, the contents page and report sections 1 to 3. The page count depends on the evidence. It leaves out the [cross-checks](#cross-checks), so run `--check` first. The default name ends in `-brief.pdf`. |
 | `--json PATH` | Also write the findings as a [JSON summary](#json-summary). |
 | `--compare PATH` | [Compare](#comparing-runs) with the JSON summary of an earlier run. |
 | `--no-attach` | Leave the inputs out of the PDF. |
-| `--fonts DIR` | The directory with the 9 IBM Plex TTF files. The default search covers `/usr/share/fonts/TTF`, `/usr/share/fonts/truetype/ibm-plex` and `$XDG_DATA_HOME/fonts`. |
+| `--fonts DIR` | Use only this directory for all nine IBM Plex TTF files. Without this option the builder searches `/usr/share/fonts/TTF`, `/usr/share/fonts/truetype/ibm-plex` and `$XDG_DATA_HOME/fonts`. |
 | `--check` | Run the preflight, parse the inputs, report the [cross-checks](#cross-checks) and stop. |
-| `--verbose` | Report the font directory, the Python and library versions, the parse, the analysis, the charts and their warnings, each layout pass and each file written. With `--check`, report only the font directory and the versions. |
+| `--verbose` | Report the font directory, the Python and library versions, the parse, the analysis, the charts and their warnings, each layout pass and each file written. With `--check`, the only extra output is the font directory and versions. |
 | `--version`, `--help` (`-h`) | Print the version or the usage. Both work without the Python dependencies. |
+
+The input names above are conventions. The JSONL parser uses the header, including the mode when present. Renaming a silent probe log does not make it a verification log.
 
 The run exits `2` if you omit `--bugreport` or `--verify` or combine `--check` with `--out`, `--brief`, `--json`, `--compare` or `--no-attach`.
 
-**Output paths.** `--out` and `--json` must name different files. Neither may name an input or anything that is not a regular file, such as a directory or a symbolic link. `--out` must not name the `--compare` summary either. A conflict exits `2`, or `1` when the default PDF name causes it.
+**Output paths.** Give `--out` and `--json` different destinations. Neither may replace a log, directory, symbolic link or other nonregular file. The PDF also cannot replace the `--compare` summary. The builder **can replace a baseline** if `--json` and `--compare` name the same file. Use separate paths to [preserve both runs](#comparing-runs). Explicit path conflicts exit `2`. A conflict with the default PDF path exits `1`.
 
 ## Exit Codes
 
 | Code | Meaning |
 |---|---|
 | `0` | The report is built, or `--check` could parse the inputs. A differing [cross-check](#cross-checks) does not change the exit code. |
-| `1` | The build or check failed. See [Diagnose Exit 1](#diagnose-exit-1). Help or version output lost to a closed, full or broken stdout. |
+| `1` | The build or check failed, or the builder could not print help or version information to stdout. See [Diagnose Exit 1](#diagnose-exit-1). |
 | `2` | Invalid arguments, a conflicting output path or an invalid `SOURCE_DATE_EPOCH`. See [Usage](#usage) and [Environment Overrides](#environment-overrides). |
-| `3` | The preflight failed. A Python module is missing or does not load, or a font file or an input is missing or unreadable. An input that is not a regular file or a font that is not TrueType also exits `3`. |
+| `3` | The preflight failed. A Python module is missing or does not load, or a font file or an input is missing or unreadable. The capture and tool logs must be regular files and the fonts must be valid TrueType files. |
 | `130` | Ctrl-C, `SIGTERM` or `SIGHUP` ended the run. Nothing is written unless the message names a file already replaced. |
 
-See section 4 of the [guide](README.pdf) for import checks and ignored signals.
+A successful `--check` does not validate a comparison baseline, test the output directory or load every chart dependency. A full build can still exit `3` if a plotting dependency fails to load. The [guide](README.pdf) covers these checks and signals ignored at startup. A closed stdout can hide the final PDF path even after a successful build.
 
 ### Diagnose Exit 1
 
-- **Inputs.** An input has the wrong format or is a log of the wrong mode, or the `--compare` file is no JSON summary. The logs can also name too many home directories. See [Privacy and Reliability](#privacy-and-reliability).
+- **Inputs.** Check the file format and mode. The bug report needs its header and dmesg section. Each JSONL log needs a versioned header. A missing, unreadable or invalid `--compare` baseline is a build error (`1`), even though a missing capture or tool log fails preflight (`3`). Use a [schema 1 summary](#json-summary). The two JSONL logs may name at most [32 home directories](#privacy-and-reliability) together.
 - **Outputs.** An output cannot be written, the temporary directory for the charts (`$TMPDIR`, else `/tmp`) is full, or the current directory no longer exists. The message names the file or directory that could not be written. If the JSON summary fails after the PDF has replaced its target, the message also names the PDF.
-- **Build.** The layout does not settle, a page reference stays unresolved or svglib cannot convert a figure whole.
+- **Build.** Check for unstable pagination, an unresolved page reference or an incomplete conversion of a figure by svglib. Use `--verbose` to identify the failing stage.
 
 ## Environment Overrides
 
 | Variable | Effect |
 |---|---|
-| `SOURCE_DATE_EPOCH` | Date the PDF with this time instead of the capture time or, without one, the ry-verify start. Use whole seconds up to `253402300799` (9999-12-31) in at most 20 digits. Any other value exits `2`. |
+| `SOURCE_DATE_EPOCH` | Set the PDF timestamp to an integer from `0` to `253402300799` (9999-12-31) in at most 20 ASCII digits. Invalid values exit `2`. Without this setting, the builder uses the capture time, then verification start, then zero. |
 | `XDG_DATA_HOME` | Add its `fonts` directory to the default font search. If it is unset or relative, the search uses `~/.local/share/fonts`. |
 
-The build ignores `matplotlibrc` and ReportLab's `RL_*` variables and settings files. An `RL_*` value that ReportLab rejects as it loads still exits `1`. See section 5 of the [guide](README.pdf).
+The build ignores `matplotlibrc` and ReportLab's `RL_*` variables and settings files. An `RL_*` value that ReportLab rejects as it loads still exits `1`.
 
 ## The Report
 
-The report has a cover, a contents page, eight sections (nine with a ry-install log) and two appendices.
+The full report has a cover, contents, eight sections and two appendices. An installation log adds section 9. The numbers below refer to the generated report. A brief report stops after section 3.
 
 | Part | Content |
 |---|---|
@@ -114,76 +211,109 @@ The report has a cover, a contents page, eight sections (nine with a ry-install 
 | 1 Summary | Key facts and the register of findings that call for action. |
 | 2 Findings | A card for each bug-report finding that calls for action, then the watch items and settings. |
 | 3 Actions | Each action with its fish commands, if any, one line each. |
-| 4 System health | The ry-verify and ry-install results, the hardware checks and the CPU scheduler with result, detail and source. The lines each error class matched in dmesg and in each journal boot. |
-| 5 Boot | The boot chart, boot activity by subsystem, the milestones, tool runs and bug-report capture with the time between them and the longest pauses in dmesg during the boot. |
-| 6 dmesg | Each subsystem's lines per boot phase, its lines with [failure keywords](#counting) and the rules they match. The chart and messages after the boot, the sources of failure-keyword lines and repeated warnings. |
+| 4 System health | Verification and optional installation results, hardware checks and CPU scheduler details. Error counts include separate dmesg and journal columns for each applicable source. |
+| 5 Boot | Boot chart, subsystem activity, milestones, elapsed times between events, tool runs, capture and the longest dmesg pauses during boot. |
+| 6 dmesg | Messages by phase and subsystem, [failure keywords](#counting), matched rules, the post-boot chart and messages, sources and repeated warnings. |
 | 7 Journal | An overview per boot, the timeline, entries by process, repeated warnings, messages new in the current boot and the unit failures systemd logged. |
 | 8 ry-verify | Results by section, failures and warnings with ry-verify's hints, then the notes. |
-| 9 ry-install | The run and its result, the run summary with the finding each row makes, the `FAIL`, `ERR` and `WARN` records and the manual or recovery steps ry-install logged. |
+| 9 ry-install | Installation result, summary rows with corresponding findings, `FAIL`, `ERR` and `WARN` records, and manual or recovery steps. |
 | Appendix A | The `INFO` findings, each with what it means. |
-| Appendix B | The inputs with their full SHA256, the cross-checks and the method, including where each finding's advice comes from. |
+| Appendix B | Input files and full SHA-256 digests, parser cross-checks, methods and sources for the advice. |
 
-**Verdict.** It reads `Healthy` only where the builder could read dmesg and the journal in full, though a missing log of the previous boot, as on a first boot, does not rule it out. Otherwise its summary says what is missing and counts the lines not read, even beside a `HIGH` or `MED` finding.
+### Read the cover
 
-**Counts.** The cover counts the findings by severity, the watch items, the dmesg lines and the journal entries. It also counts ry-verify's `FAIL`, `WARN` and `GEN_FAIL` results and ry-install's `FAIL`, `WARN` and `DEFER` rows. A dash marks a log of which no line could be read. The tiles show the error classes, the time to root mount, unit failures, GPU memory and temperatures.
+| Verdict | What to inspect |
+|---|---|
+| `Attention` | At least one `HIGH` or `MED` finding needs attention. Check the summary for missing evidence as well. |
+| Findings limited to the lines read | The capture is incomplete, contains repeated sections or has unreadable lines. Inspect [cross-checks](#cross-checks) before drawing conclusions. |
+| `Healthy` | No `HIGH` or `MED` finding and no detected gap in the required coverage. Still review any `LOW` actions. |
 
-**Uptime strip.** It marks the boot phases, the first line of each bug-report finding that calls for action, the ry-verify run and the bug-report capture. Its caption names the findings it leaves out because their first line may have no time since kernel start.
+For `Healthy`, the builder requires at least one dmesg message, both journal section headings and the package-list section. It must find no repeated sections or unreadable dmesg or journal lines. An empty previous-boot section, as on a first boot, is allowed. The verdict covers the available evidence. The [capture script](https://github.com/CachyOS/CachyOS-Settings/blob/master/usr/bin/cachyos-bugreport.sh) filters each boot’s journal with `-p 4..1`. Missing messages can reflect that filter.
+
+**Counts.** The cover shows findings by severity, watch items, dmesg lines and journal entries. It also shows `FAIL`, `WARN` and `GEN_FAIL` for verification and `FAIL`, `WARN` and `DEFER` for installation. A dash signals a log with no readable lines. The tiles show error classes, time to root mount, unit failures, GPU memory and temperatures.
+
+**Uptime strip.** The strip marks boot phases, the first line of each actionable bug-report finding, the verification run and the capture. The caption identifies findings omitted because their first line lacks a reliable time since kernel start.
 
 **Action checklist.** Each action names the findings it answers and its completion test. The commands are in report section 3. A long checklist runs onto the next page.
 
-**Every page.** The footer names the generator, the capture date and the first eight hex digits of each input's SHA256. Without a capture date it gives the ry-verify run's date, labeled so. After the cover, the header names the machine, the `HIGH`, `MED` and `LOW` counts and the section.
+**Every page.** The footer names the generator, the capture date and the first eight hexadecimal digits of each input's SHA-256 digest. Without a capture date, it labels the verification date instead. After the cover, the header identifies the machine, section and `HIGH`, `MED` and `LOW` counts.
 
-See section 6 of the [guide](README.pdf) for the conditions of a `Healthy` verdict, grayscale printing and the PDF's properties.
+The [guide](README.pdf) also covers grayscale printing and the properties of the generated PDF.
 
 ## JSON Summary
 
-`--json PATH` writes the run as ASCII JSON, schema 1:
+Use `--json PATH` to save a baseline alongside a PDF. The summary is ASCII JSON, schema 1. Use the input list from [Quick Start](#quick-start) and pick unused output paths.
 
-- `schema`, `generator`, `day`, `captured` — The schema, the generator and the day and time of the capture.
-- `machine`, `kernel` — The system and its kernel.
-- `inputs` — Each input's filename, bytes and SHA256.
-- `ry_verify` — Version, profile, mode, the result in the report's words, the exit as text, `exit_code` as a number or null and the totals.
-- `ry_install` — Null without a ry-install log. Otherwise the same fields, with the run summary's rows per result instead of totals. `started` is the time the run began, as its log states it, else null. `file` is the path an `--install-file` run redeploys, a home directory as `~`, else null.
-- `findings` — ID, rule key, severity, title, first line and the evidence lines counted per log, inxi section and journal boot. A ry-verify finding also lists in `checks` what its records check.
-- `watch` — The watch items and settings.
-- `actions` — IDs, titles, the findings each answers and the completion tests.
+```fish
+python "$builder" $inputs --no-attach --out baseline.pdf --json baseline.json
+and realpath baseline.json
+```
 
-**Finding keys.** A bug-report finding has the key of its rule. The findings from the ry-verify and ry-install logs have these keys:
+| Field | Contents |
+|---|---|
+| `schema`, `generator`, `day`, `captured` | Format version, builder version, reporting day and capture time. |
+| `machine`, `kernel` | System and kernel identification. |
+| `inputs` | Capture, verification and optional installation, in that order. Each has `file`, `bytes` and `sha256`. The comparison baseline is excluded. |
+| `ry_verify` | Version, profile, mode, result, exit text, numeric or null `exit_code` and totals. |
+| `ry_install` | Null without a log. Otherwise includes version, profile, mode, result, exit text, numeric or null `exit_code` and summary row counts. `started` gives the recorded start time. `file` identifies a single-file target with a home directory shortened to `~`. Both can be null. |
+| `findings` | `id`, `key`, `severity`, `title`, `first_line` and counts for `dmesg`, `inxi`, `journal_current`, `journal_previous`, `ry_verify` and `ry_install`. For ry-verify, `checks` lists what the records tested. |
+| `watch` | Key, kind, title and matching line count for watch items and settings. |
+| `actions` | `id`, `title`, `findings` and the completion test (`done_when`). |
 
-- `verify-FAIL-static-PACKAGES` — The `FAIL` records of one ry-verify section, as an example. The key names their status, phase and section.
-- `verify-pairing` — The ry-verify log comes from another machine, installation or boot.
-- `verify-unfinished` — A [paired](#pairing) ry-verify run did not finish.
-- `verify-unlogged` — A paired ry-verify log lacks records its run counted.
-- `install-FAIL-services-enable-units` — One row of the run summary, as an example. The key names its result and check.
-- `install-FAIL-records`, `install-WARN-records` — The `FAIL` or `WARN` records of a log without a whole run summary.
-- `install-pairing` — The ry-install log comes from another system.
-- `install-pair` — The ry-install log differs from a paired ry-verify log in version or profile, or the install ended after ry-verify started.
-- `install-unfinished` — The ry-install run did not finish.
-- `install-boot-critical` — The ry-install run exited `4`, logged the verdict `FAIL-BOOT-CRITICAL` or logged `DO NOT REBOOT`.
+### Finding keys
+
+Bug-report findings use the matching rule's key. Tool findings use the following names. When a check appears twice in the same installation summary with the same result, the builder numbers the repeated keys.
+
+| Key or example | Meaning |
+|---|---|
+| `verify-FAIL-static-PACKAGES` | Verification records grouped by status, phase and section. |
+| `verify-pairing` | Evidence points to another machine, installation or boot. |
+| `verify-unfinished` | The [paired](#pairing) verification run did not finish. |
+| `verify-unlogged` | A paired log lacks records that the run counted. |
+| `install-FAIL-services-enable-units` | One run-summary row identified by result and check. |
+| `install-FAIL-records`, `install-WARN-records` | Failures or warnings without a complete run summary. |
+| `install-pairing` | The installation log belongs to another system. |
+| `install-pair` | Installation and paired verification differ in version or profile, or the installation ended after verification started. |
+| `install-unfinished` | The installation run did not finish. |
+| `install-boot-critical` | Exit `4`, a `FAIL-BOOT-CRITICAL` verdict or a `DO NOT REBOOT` error. |
 
 ### Comparing Runs
 
-`--compare PATH` reads an earlier JSON summary. Findings match by `key`, ry-verify findings by status, phase and section and ry-install findings by result and check. Findings on the records of a ry-install log without a whole run summary match by status alone.
+Save the full path printed by `realpath` above. On the next boot, repeat the [quick start](#quick-start) in a fresh directory. After reviewing `--check`, paste that saved absolute path at the prompt.
 
-- The register gains a Change column: new, worse, better or same. A finding that was `INFO` is new.
-- A line under the register names the first eight findings resolved since, which are gone or lowered to `INFO`. It cuts each title to 70 characters and counts the rest.
-- The verdict counts the new and the resolved findings.
-- The report names a summary from another machine as such, if inxi names the machine in both runs.
+```fish
+read -l -P 'Earlier baseline.json path > ' baseline
+and test -f "$baseline"
+and python "$builder" $inputs --no-attach --compare "$baseline" --out current.pdf --json current.json
+```
 
-**Not compared.** An earlier finding that this run cannot judge counts as not compared, never as resolved. The usual causes are:
+The PDF records the comparison. The JSON output describes the current run and can become the next baseline. It contains no change labels. A warning about another machine does **not** stop the comparison. Confirm the machine before treating any apparent improvement as a fix.
+
+The builder matches findings by `key`. A finding’s `id` can change between runs. For verification it uses status, phase and section. For installation it uses result and check. Without a complete installation summary it can group records only by status.
+
+| Change in the report | How to interpret it |
+|---|---|
+| New | A finding now requires action. Its prior severity may have been `INFO`. |
+| Worse, better or same | The severity rose, fell or stayed the same. |
+| Resolved | An actionable finding disappeared or fell to `INFO`, and the new run could assess it. |
+| Not compared | The evidence needed to decide was unavailable. Check the reason before counting the issue as fixed. |
+
+The verdict counts new and resolved findings. Below the register, the report lists the first eight resolved findings with titles limited to 70 characters and counts the rest. Different machine names from inxi trigger the warning. Matching names alone cannot prove identity.
+
+#### Why a finding may be excluded
 
 - A log is missing, comes from another system or boot, stopped early or lacks records.
 - ry-verify skipped a check or could not make it, for example after its sudo cache lapsed or without a connected Bluetooth headset.
 - The ry-install run summary marks the step `SKIP`.
 - This run's ry-install log is older than the earlier run's.
 - This run redeployed a single file, and the earlier one was a full install or redeployed another file.
-- The earlier run logged a `WARN` when it redeployed a file that a post-hook applies live, and this one is a full install that did not apply that file in a step of its own. A post-hook is the step, such as a restart, a reload or a boot rebuild, that ry-install runs after a single-file redeploy.
+- An earlier single-file update logged a `WARN` for a file with a post-hook. A later full installation did not apply that file in a separate step. A post-hook is a restart, reload, boot rebuild or other step that ry-install runs after a single-file update.
 
-Section 7 of the [guide](README.pdf) lists every case.
+See the [guide](README.pdf) for additional cases involving incomplete comparisons.
 
 ## How It Works
 
-Section 8 of the [guide](README.pdf) explains each step with its exceptions and reasons.
+[Parsing](#parsing) and [pairing](#pairing) determine which evidence the builder can use. [Rules](#rules) classify messages. [Cross-checks](#cross-checks) expose gaps and disagreements.
 
 ### Parsing
 
@@ -193,17 +323,19 @@ Section 8 of the [guide](README.pdf) explains each step with its exceptions and 
 
 **Unread lines.** The [cross-checks](#cross-checks) count lines the builder cannot read, such as a journal line with another locale's month names or a dmesg line whose timestamp was redacted because a Wi-Fi network is named `404`. The report also names them beside the totals and statements they affect, except in the cover's counts. The rules still read the text of a dmesg line with a redacted timestamp, but the line has no time.
 
-**ry-verify log.** The builder reads the header, footer, phases, sections and every `OK`, `INFO`, `WARN`, `FAIL` and `ERR` record. An `ERR` that ry-verify counts is a `FAIL`, and a generator failure is a `GEN_FAIL`. The hardware-mismatch warning is no finding.
+**JSONL framing.** Keep each tool run in its own file. The parser reads the first header and the last footer, so concatenating runs can mix their records. Each nonblank line must be a JSON object. A malformed final record without a terminating newline can be discarded. A recognizable footer appended to a truncated record on the final newline-terminated line can still be recovered.
 
-**ry-install log.** The builder also reads the section markers, the progress steps and the run summary. A whole run summary has `PHASE_RESULT` rows and a closing `MATRIX_RENDERED` record. Without one, as after every `--install-file` run, the `FAIL` and `WARN` counts come from the footer.
+**ry-verify log.** The builder reads the header, footer, phases, sections and result records. It counts an `ERR` that ry-verify included in its totals as `FAIL` and a generator failure as `GEN_FAIL`. Failures yield `MED` findings and warnings yield `LOW` findings grouped by status, phase and section. The hardware-mismatch warning is excluded.
 
-**Run results.** The report gives each run one result. For a finished ry-install run with a run summary, it is the summary's verdict.
+**ry-install log.** The builder reads section markers, progress steps and the run summary. A complete summary requires `PHASE_RESULT` rows and a closing `MATRIX_RENDERED` record. Without a complete summary, including after `--install-file`, the builder takes `FAIL` and `WARN` counts from the footer. If either count is absent, it counts records and excludes the `DO NOT REBOOT` banner.
+
+**Run results.** The report gives each run one result. For a finished ry-install run with a summary verdict, that verdict takes precedence over an inference from the exit code. An interrupted run can also have a [separate boot-critical finding](#ry-install-findings).
 
 | Result | Meaning |
 |---|---|
 | `PASS`, `PASS-WITH-WARNINGS` | The run finished without a failure, the second with warnings. |
 | `FAIL` | The run counted a `FAIL` or `GEN_FAIL`, or it ended with a failing exit the counts do not explain. |
-| `FAIL-BOOT-CRITICAL` | ry-install exited `4`. |
+| `FAIL-BOOT-CRITICAL` | ry-install reported a boot-critical verdict or, without a verdict, exited `4`. |
 | `PREFLIGHT` | The run exited `3`. |
 | `interrupted` | A signal ended the run. |
 | `unknown` | The log has no footer or no exit code, so it does not state how the run ended. |
@@ -212,13 +344,13 @@ Section 8 of the [guide](README.pdf) explains each step with its exceptions and 
 
 ### Pairing
 
-**ry-verify log.** The pairing checks (see [Cross-Checks](#cross-checks)) tell whether the log describes the captured boot. If none differs, the log is paired. If one differs, the log comes from another machine, installation or boot. Its records then make no findings, lower none and are not cited. One `LOW` finding names the first difference. Its action reruns ry-verify alone. Only the backup of a failing drive and a ry-install rerun come before it on the checklist. If you have rebooted, capture the bug report again first.
+**ry-verify log.** A mismatch in the [pairing checks](#cross-checks) identifies a different machine, installation or boot. One `LOW` finding names the first mismatch. The builder excludes the log's records from findings, mitigations and citations. The checklist asks you to rerun ry-verify. Only a failing-drive backup and an installation rerun take priority. If you have rebooted, capture a fresh bug report first.
 
-**Later run.** A ry-verify log does not name its boot. If the run is stamped more than five minutes after the capture, it can belong to a later boot. The check of its start then stays open, and the log still counts as paired.
+**Uncertain timing.** A verification log has no boot ID. If its timestamp is more than five minutes after capture, the timing check stays `open`. The builder still treats the log as paired unless another check contradicts it. Confirm the selected boot yourself.
 
-**ry-install log.** It describes the captured system when its CPU vendor matches inxi's and its root filesystem matches the bug report's. If the bug report names no root filesystem, a paired ry-verify log's stands in for it. When one differs, a single `LOW` finding replaces all others the log would make. Its action lists this system's ry-install logs.
+**ry-install log.** The builder checks the CPU vendor and root filesystem where both sources provide that information. A paired verification log can supply a missing root UUID. On a mismatch, a single `LOW` finding replaces the installation findings. Its action lists local installation logs.
 
-**Order and version.** Beside a paired ry-verify log, a ry-install log of another version or profile, or one that ended after ry-verify started, adds one `LOW` finding. Rerun both tools to answer it. If only the order is wrong, reboot, capture a new bug report and rerun ry-verify alone.
+**Order and version.** If installation and paired verification differ in version or profile, the builder adds one `LOW` finding. Review the [installation guidance](#rerunning-ry-install) before rerunning both tools. If the only issue is that installation ended after verification started, confirm that rebooting is safe, reboot, capture a fresh report and rerun verification alone.
 
 ### ry-install Findings
 
@@ -226,18 +358,18 @@ Section 8 of the [guide](README.pdf) explains each step with its exceptions and 
 |---|---|
 | `FAIL` row | `MED`, with the row's check and evidence. |
 | `WARN` row | `LOW`, with the row's check and evidence. The row of a restart or a regulatory domain that the next boot makes up for is rated like a `DEFER` row. |
-| `DEFER` row | `LOW` until the captured boot starts after the install ends. The step has applied then, and the row is `INFO`. See [Boot Timeline](#boot-timeline). |
-| No whole run summary | One finding per status ry-install counted, `MED` for `FAIL` and `LOW` for `WARN`. A failing exit makes the `FAIL` one even without a counted `FAIL`. |
+| `DEFER` row | `LOW` until the evidence places installation before the captured boot. The builder then infers that the reboot applied the change and rates the row `INFO`. Confirm the live state with ry-verify. See [Boot Timeline](#boot-timeline). |
+| Incomplete or absent run summary | Group failures as `MED` and warnings as `LOW`, excluding the hardware-mismatch warning. A `FAIL` or `PREFLIGHT` result can produce a failure finding even when no failure was counted. |
 | `FAIL-BOOT-CRITICAL` result or run summary, or `DO NOT REBOOT` record | `HIGH`, even if the run was interrupted. |
 | `interrupted` or `unknown` result | `LOW`. |
 
-These findings get no cards. The register links a row's finding to its row in report section 9.1, record counts to section 9.2 and the others to section 9.
+In a full report, the register links installation findings to the summary row in section 9.1, the record counts in section 9.2 or the run details in section 9. These findings have no separate cards.
 
 ### Rules
 
-Each rule names a message class: where it appears, the patterns that recognize it, its severity, what it means and what to do. The first matching rule claims a line. A systemd unit result of `oom-kill` also counts as an out-of-memory kill.
+Each rule identifies where a message can appear, the patterns that recognize it, its severity, what it means and what to do. The first matching rule claims a line. A systemd unit result of `oom-kill` also counts as an out-of-memory kill.
 
-- **Redacted words.** `cachyos-bugreport.sh`, run with `sudo`, always redacts the login and the host name (from `cachyos-settings` 1.4.2 on, not `cachyos`), and from 1.4.5 on also Wi-Fi network names, wherever they stand as words. The builder puts the login back before it matches a line. A redacted host or network name can still keep a rule from matching. Quotes keep the placeholder.
+- **Redacted words.** With `sudo`, the capture script masks the login and host name at word boundaries. From `cachyos-settings` 1.4.2 onward it exempts the host name `cachyos`. From 1.4.5 onward it also masks Wi-Fi network names. Where it can recover the login, the builder uses it for matching and retains the placeholder in quotes. A masked host or network name can still prevent a match.
 - **Call traces.** A kernel call trace is a `NOTE` within 50 lines below the line that heads it, such as an OOM report or a hung task. Any other trace makes a `LOW` finding.
 - **Related lines.** A rule with context patterns also claims the other lines of the same event, within three lines after a line it claims and from the same source.
 - **Mitigation.** A ry-verify `OK` record that shows a finding's mitigation lowers it to `INFO` and is cited, unless a `FAIL`, `GEN_FAIL` or `WARN` record contradicts it.
@@ -246,9 +378,9 @@ Each rule names a message class: where it appears, the patterns that recognize i
 
 **Subsystems.** A dmesg line belongs to the subsystem its wording names, else to the one its prefix names, else to Other. A journal entry belongs to the process that logged it.
 
-**Sources.** A line's source is usually the text before its first colon, such as `usb 1-4`. The source table in report section 6.2 lists 10 sources: those of findings that call for action first, then those no rule explains, then explained ones.
+**Sources.** The source is usually the text before the first colon, such as `usb 1-4`. Report section 6.2 lists up to 10 sources. It prioritizes actionable findings, followed by unexplained messages and then explained ones.
 
-**Failure keywords.** The builder matches 53 keywords case-insensitively as whole words:
+**Failure keywords.** The builder matches these 53 keywords as whole words, ignoring case.
 
 ```text
 fail · failed · failure · failures · error · warn · warning · unable
@@ -269,7 +401,7 @@ critical temperature · hardware protection
 
 **Boot phases.** The kernel phase runs until init starts and the initrd phase until the switch to the root filesystem. Userspace runs until the boot's burst of dmesg lines ends. A phase dmesg does not bound is left out.
 
-**Burst.** The burst ends at the first 30 s pause after the last milestone, in a window of 600 s. Without a pause, it is cut at the window's last line, and userspace lasts at least its span (≥).
+**Burst.** The first 30-second pause after the last milestone ends the burst. The 600-second window starts at kernel start or the latest of init start, root mount and root switch. A capture at least 30 seconds after the last dmesg line can establish the pause unless sleep stopped the clock. Without a qualifying pause, the final line in the window gives a lower bound (≥) on userspace duration.
 
 **Lost boot.** A ring buffer whose first line comes more than a second after the kernel start has lost the boot. The report then leaves out the boot charts, phases, milestones, pauses and lines after the boot. Report section 5 says where dmesg starts.
 
@@ -287,11 +419,11 @@ Messages after the first suspend or hibernation entry or before the journal's la
 
 **Sleep.** dmesg's clock stops in deep sleep (S3) and in hibernation and runs on in suspend-to-idle (`s2idle`). The chart of dmesg after the boot marks each sleep that begins after the boot's burst. After one that stopped the clock, the uptime strip times a finding by the journal alone. If dmesg may have lost such a sleep, there is no kernel-start estimate. Report sections 5 and 6.1 then say that a sleep is possibly not counted.
 
-Section 8.6 of the [guide](README.pdf) lists the signs of a clock step and the clocks that could have stamped a run.
+The [guide](README.pdf) describes the signs of a clock step and the clocks that could have timestamped a run.
 
 ### Cross-Checks
 
-`--check` and report appendix B.2 cover the same checks. The appendix lists each one, and `--check` counts the matches and names the others. Read them before you act on the findings, because a difference does not stop a build.
+`--check` and appendix B.2 of the full report use the same checks. The appendix lists each one. On stderr, `--check` prints a match count and identifies exceptions. Its denominator includes matches and differences. An `open` result means the available evidence cannot settle the question and is excluded from that denominator.
 
 | Subject | Check |
 |---|---|
@@ -312,7 +444,7 @@ If one reading of a ry-verify run's start or end puts it in the boot and another
 
 ### Quotes and Actions
 
-**Line references.** BR is a line of the bug report, VJ of the ry-verify log and IJ of the ry-install log, blank lines counted. A card quotes up to eight evidence lines as logged and lists the line numbers in its Lines row. Journal quotes leave out the host name and, unless the boot spans several days, the date. The message tables of report sections 6 and 7 give counts instead of line numbers.
+**Line references.** `BR` identifies a bug-report line, `VJ` a verification line and `IJ` an installation line. Blank lines count. A card quotes up to eight masked evidence lines. Its Lines row gives the line numbers. Journal quotes omit the host name and, unless the boot spans several days, the date. Message tables in sections 6 and 7 use counts.
 
 **Sources.** A finding's meaning and advice come from its rule in `RULES`, written for this host, or from the ry-verify or ry-install record it quotes. Its commands come from that rule's task, the evidence, a rerun or the hints those tools logged. The builder looks nothing up online.
 
@@ -347,13 +479,16 @@ The ry-install rerun comes before any ry-verify run, so that ry-verify checks it
 
 Comments above the rerun show up to six `FAIL` and `WARN` rows or, if the log lacks a whole run summary, up to six records, and count the rest. This evidence also appears when a reboot or verification replaces the rerun. A file whose bytes are unchanged can pass a redeploy without running its post-hook. Use the action and completion test together.
 
+> [!WARNING]
+> Resolve boot-critical failures before following any reboot advice below. Check the rebuilt images and entries first.
+
 | Condition | Action |
 |---|---|
+| Boot-critical failure | Reboot only after a successful rerun. For a full install, look for `PASS` or `PASS-WITH-WARNINGS`. For a single-file run, require exit `0`. |
 | Only a full install can enable a unit or add its package | If a single-file log identifies this dependency, run the full install without arguments. Confirm that the summary has no `FAIL` or `WARN` rows. Redeploying an unchanged file can pass while leaving the dependency unresolved. The full install does not add `cpupower`, `bluez` or `networkmanager`. If the log of either run says that one is missing, the checklist lists its `pacman` command first. |
 | Deferred step | Reboot to apply it, capture a new bug report and run ry-verify again. In a report from the later boot the step should no longer appear as `LOW`. |
 | Single-file hook awaiting boot or login | Reboot and test with ry-verify. If the captured boot already followed the run, it applied the change. In that case retain the rerun. |
 | Other single-file post-hook messages | Act on the cited records manually, then run ry-verify in place of a redeploy. Check the [same-boot retry rules](#pending-changes-in-the-same-boot) before deciding whether a hook still needs manual work. |
-| Boot-critical failure | Reboot only after a successful rerun. For a full install, look for `PASS` or `PASS-WITH-WARNINGS`. For a single-file run, require exit `0`. |
 | Full install missed a restart or did not set the regulatory domain | A rerun can skip a failed or unconfirmed restart of systemd-resolved, NetworkManager, WirePlumber or PowerDevil. For PowerDevil this includes a failed, unfinished or skipped user `daemon-reload`. Reboot and run ry-verify in place of a rerun, unless other work requires one. If the captured boot already followed the install, it applied the change. The row is then `INFO` and needs no action. |
 | Unit disabled or drop-in missing | A boot cannot start a disabled unit automatically. Act on the row manually and run ry-verify. Do the same if systemd-resolved restarted but could not read its drop-in directory. A missing drop-in needs a rerun to restore the file. |
 | Restart still owed | Keep the rerun for a restart deferred while its unit was disabled or for restarts left by a run interrupted in the captured boot before its summary. |
@@ -375,14 +510,25 @@ A NetworkManager restart deferred over Wi-Fi will be deferred again over the sam
 
 ### Figures and Missing Data
 
-**Figures.** The report has five: the boot chart, boot activity by subsystem, dmesg after the boot, the journal timeline and ry-verify results by section. The journal timeline uses a log scale once a bar holds 20. The boot chart covers the burst and, up to twice its length, the ry-verify run and the bug-report capture, within 600 s of the kernel start. A later one appears in the timeline table and on the uptime strip.
+**Figures.** A full report can include five figures covering the boot, boot activity by subsystem, dmesg after boot, journal timing and verification results by section. The journal timeline uses a log scale when a bar reaches 20. The boot chart covers the burst. It also shows verification and capture up to twice the burst length, within 600 seconds of kernel start. Look for later events in the timeline table and, when their times are known, the uptime strip.
 
 **Missing data.** A log section without content is one sentence, which counts any lines that could not be read. A journal with such lines also keeps its overview table. A journal boot that the bug report lacks or of which no line could be read counts as not read, never as zero. A figure without data is left out, and its section says so.
 
 ## Privacy and Reliability
 
 > [!WARNING]
-> Attachments contain the original, unmasked logs. See [Quick Start](#quick-start) before sharing a report.
+> The builder attaches the original capture, verification log and any installation log by default. The `--compare` baseline is never attached. Use `--no-attach` to exclude the raw logs. Input filenames appear in the PDF subject metadata even when attachments are disabled. Review the report, filenames and any JSON summary for identifying details before sharing.
+
+### Check a sharing copy
+
+Run these Poppler checks in the directory containing the quick-start PDF.
+
+```fish
+pdfdetach -list report.pdf
+and pdfinfo report.pdf
+```
+
+Expect zero embedded files. Review the title and subject, then inspect the pages for host names, paths, command arguments and other identifiers. Check any JSON summary separately. A brief report can still contain the raw logs. Masking applies to displayed data and never rewrites an attached file.
 
 **Masking.** Quotes and tool section names use placeholders such as `[root UUID]` and `[serial]`. Masked items include UUIDs, machine IDs in journal paths, USB4 domain IDs, USB serials and drive serials in `/dev/disk/by-id` names and UDisks2 paths. They also include MAC and IP addresses (IPv4 and IPv6), home directories, email addresses and NetworkManager connection names in keyfile paths, including Wi-Fi SSIDs.
 
@@ -392,9 +538,9 @@ Home paths in the two JSONL logs identify logins. Names at least three character
 
 **Characters.** The builder removes ANSI escapes. Format characters, bytes that are not UTF-8 and control characters other than tab and line feed show as `U+FFFD`. So does text that IBM Plex Sans lacks, such as Chinese, Japanese or emoji. The JSON summary and the attachments keep that text.
 
-**Output files.** The builder writes the PDF and the JSON summary to scratch files beside their targets, then renames them into place. If you belong to its group, a replaced file keeps its mode, group and ACL.
+**Output files.** The builder writes temporary files beside their destinations, then replaces the PDF first and the JSON summary second. A failure between steps can leave a new PDF and an older summary. The builder tries to preserve existing permissions, group and access ACL. Check permissions before sharing.
 
-**Reproducible builds.** The same inputs under the same filenames, with the same fonts, library versions, zlib build and `SOURCE_DATE_EPOCH`, give a byte-identical PDF and JSON summary. The directory and the output name do not matter.
+**Reproducible builds.** Keep the builder version, input contents and filenames, build options, comparison baseline, fonts, library versions, zlib build and `SOURCE_DATE_EPOCH` fixed. The project reports byte-identical results under these conditions. The [repeat-build test](#test-the-report) checks this locally.
 
 ### Limits
 
@@ -407,11 +553,11 @@ Home paths in the two JSONL logs identify logins. Names at least three character
 | Other tables | 20 processes in the journal, 40 rows of notes and 40 of unit failures. |
 | ry-verify chart | The 40 sections with the most `FAIL`, `GEN_FAIL` and `WARN` records. |
 
-A last row, the Lines row or the chart's caption counts what is left out. Three or more similar records of one section share one row. Section 9 of the [guide](README.pdf) lists more limits.
+A last row, the Lines row or the chart's caption counts what is left out. Three or more similar records of one section share one row. The [guide](README.pdf) lists additional display limits.
 
 ## Adding Rules
 
-Add an entry to `RULES`: key, title, area, severity (`HIGH`, `MED`, `LOW`, `INFO`, `WATCH`, `SETTING` or `NOTE`), streams, patterns and explanation. Add an action if the finding needs one, but not to an `INFO` rule: Appendix A prints its explanation only. An empty explanation leaves the card's row out. Optional fields:
+Add a `RULES` entry with its key, title, area, severity, streams, patterns and explanation. Choose `HIGH`, `MED`, `LOW`, `INFO`, `WATCH`, `SETTING` or `NOTE`. Supply an action for an actionable finding. For `INFO`, appendix A prints only the explanation. An empty explanation omits the corresponding row on a card. The following fields are optional.
 
 - `window="shutdown"` — Limit the rule to the previous boot's shutdown window, within 15 s of its last entry.
 - `idents` — Limit the rule to certain processes.
@@ -425,37 +571,72 @@ A function under the rule's key in `RULE_COMMANDS` builds a task's commands from
 
 ## Verify
 
+### Test the report
+
+Use the selected inputs from [Quick Start](#quick-start). First check the logs and review the cross-checks even when the exit code is `0`.
+
 ```fish
+python "$builder" $inputs --check
+```
+
+The following test builds two private PDFs with the original logs attached. It also compares the JSON outputs and checks a separate attachment-free PDF. Skip the upgrade if Poppler, Ruff and ty are already installed.
+
+```fish
+# DANGER  Review the full system upgrade before confirming.
 sudo pacman -Syu --needed poppler ruff ty
-set -l vj (path sort ~/ry-install/logs/*/verify-*.jsonl)[-1]
-set -l ij (path sort ~/ry-install/logs/*/install-2*.jsonl)[-1]
-./build_report.py --bugreport cachyos-bugreport.log --verify $vj --install $ij --check
+```
+
+```fish
 set -l d (mktemp -d)
-./build_report.py --bugreport cachyos-bugreport.log --verify $vj --install $ij --out $d/a.pdf
-./build_report.py --bugreport cachyos-bugreport.log --verify $vj --install $ij --out $d/b.pdf
-and cmp $d/a.pdf $d/b.pdf
+and python "$builder" $inputs --out "$d/a.pdf" --json "$d/a.json"
+and python "$builder" $inputs --out "$d/b.pdf" --json "$d/b.json"
+and cmp "$d/a.pdf" "$d/b.pdf"
+and cmp "$d/a.json" "$d/b.json"
 and echo reproducible
-pdffonts $d/a.pdf
-pdfdetach -list $d/a.pdf
-ruff check build_report.py
+and pdffonts "$d/a.pdf"
+and pdfdetach -list "$d/a.pdf"
+and python "$builder" $inputs --no-attach --out "$d/review.pdf"
+and pdfdetach -list "$d/review.pdf"
+and pdfinfo "$d/review.pdf"
+```
+
+| Check | Expected result |
+|---|---|
+| Both `cmp` calls | Each pair matches byte for byte. The next line prints `reproducible`. |
+| `pdffonts` | Every row has `yes` in the `emb` column. |
+| `pdfdetach -list` on `a.pdf` | Two attached inputs, or three with `--install`. |
+| `pdfdetach -list` on `review.pdf` | Zero attachments. |
+| `pdfinfo` | Review the title and input filenames before [sharing](#check-a-sharing-copy). |
+
+The files remain under `$d` for inspection. A reproducible report can still be based on mismatched logs.
+
+### Check the source
+
+Run from the repository root. Ruff reads [ruff.toml](ruff.toml). The ty check needs no project configuration.
+
+```fish
+cd (path dirname "$builder")
+and ruff check build_report.py
 and ruff format --check build_report.py
 and ty check build_report.py
 ```
 
-Review the cross-checks that `--check` reports, even if it exits `0`. The two PDFs match when `reproducible` appears. Every `pdffonts` row shows `yes` in its `emb` column, and `pdfdetach` lists the three inputs. ruff reads `ruff.toml`, and ty needs no settings.
-
 ## Troubleshooting
 
-**Script not executable.** fish answers `exists but is not an executable file` when a download or a copy dropped the executable bit. Restore it with `chmod +x build_report.py`.
-
-**Log lookup with `ls -t` fails.** CachyOS's fish config makes `ls` an alias for `eza`, which reads `-t` as `--time`. Use `path sort`, which picks the newest ry-verify or ry-install log by its timestamped name.
-
-**Unresolved imports under ty.** ty resolves imports in the system Python. Install the pacman packages of [Quick Start](#quick-start). After `uv run` alone, the imports stay unresolved.
+| Symptom | Next step |
+|---|---|
+| fish says the script exists but is not executable | Run `python "$builder"` as in [setup](#1-prepare-the-builder). Direct execution from the source directory also works after `chmod u+x build_report.py`. |
+| No capture or unreadable capture | Check `pwd` and `stat cachyos-bugreport.log`. Confirm you are in the private run directory and the file is readable as the invoking user. Keep the builder unprivileged. |
+| No matching verification log | Run ry-verify with `--verify`. Confirm its reported path and check for log write failures. |
+| `ls -t` fails or selects the wrong log | If `ls` resolves to `eza`, `-t` means `--time`. Use [input selection](#3-select-the-inputs) and confirm the filename. |
+| The builder exits `0` with an unexpected result | Read the [cross-checks](#cross-checks) on stderr with `--check`. Confirm the capture, verification and optional installation refer to the intended runs. |
+| No new PDF after a check | `--check` writes no files. Run the build separately. For a failed build, see [exit codes](#exit-codes). |
+| ty reports unresolved imports | Check the Python environment ty uses. For the system interpreter, install the [pacman dependencies](#1-prepare-the-builder). Running the script through uv alone leaves those imports unresolved in the system environment. |
 
 ## Contributing
 
-Use [GitHub issues](https://github.com/ryanmusante/gtr9-postboot-log-analysis/issues) for questions and bug reports. This project targets a single host. Open an issue before a pull request.
+This project targets the GTR9 Pro. Use [GitHub issues](https://github.com/ryanmusante/gtr9-postboot-log-analysis/issues) for questions and bug reports. Include the builder version, exit code and a reviewed excerpt. Remove identifying information before posting. Open an issue before submitting a pull request.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE) · Ryan Musante
