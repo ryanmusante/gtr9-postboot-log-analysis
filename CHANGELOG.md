@@ -7,16 +7,27 @@ Versions are MAJOR.MINOR.PATCH. There is no entry for 7.24, 7.26 to 7.29, 7.37
 or 7.38. A release that was not published on its own has the date and link of
 the next one.
 
-## [Unreleased]
+## [7.43.0] - 2026-12-30
 
 ### Added
 
+- Add a `MED` finding (`kwin-pageflip`) for display updates that time out in
+  KWin.
+- Add a `LOW` finding (`device-timeout`) for a device that systemd gave up on,
+  such as the missing drive of an `/etc/fstab` entry.
+- List the checks behind each ry-verify finding (`checks`) and the start of the
+  ry-install run (`started`) in the JSON summary.
 - Link the [post-boot log analysis guide](README.pdf) from the README.
 - Add a diagram showing how input logs contribute to a report and a reference
   table for interpreting boot times across clock changes.
 
 ### Changed
 
+- Extend the tested versions to ry-verify 7.265.0 to 7.313.0, ry-install
+  7.304.0 to 7.313.0, cachyos-settings 1.5.0 and ReportLab 5.2.0.
+- Word the checklist's titles so that they fit warnings and a single item.
+- Suggest `nvme log smart`, not the deprecated `nvme smart-log`, for storage
+  errors.
 - Shorten this changelog to one short entry for each notable change.
 - Give the README the same structure, terms and formatting as the READMEs of
   ry-install and ry-verify.
@@ -29,8 +40,103 @@ the next one.
 
 ### Fixed
 
+- Report the failures of an interrupted or killed ry-install run as a `MED`
+  finding, instead of calling the system `Healthy`, and its warnings as a
+  `LOW` one.
+- Rate a boot-critical ry-install failure `HIGH` also when the log ends right
+  after its run summary.
+- Report `amdgpu` page flips that time out and a GPU that does not start or
+  resume as a GPU failure (`gpu-hang`).
+- Rate an NVMe timeout whose request had completed as a watch item
+  (`nvme-polled`), not as a `HIGH` storage error.
+- Read unit failures and reset reasons correctly when a host or Wi-Fi name,
+  such as `result` or `control`, hides a word of them.
+- Find errors in dmesg lines whose timestamp was redacted, as by a Wi-Fi
+  network named `404`, and count these lines as unread.
+- Count hardware errors as not checked where dmesg lost its first lines, and
+  abnormal resets where it does not say how the previous boot ended.
+- Show a journal boot that the bug report lacks as missing, not with 0
+  entries.
+- Count earlier findings as not compared, not as resolved, in more cases that
+  `--compare` cannot judge, such as a headset check without a headset.
+- Leave open whether a run stamped after the capture, or more than five minutes
+  after it for ry-verify, belongs to the captured boot.
+- Place runs and findings correctly in more cases where daylight saving time
+  ended during the captured boot, and give the right reason for a missing
+  time.
+- Keep the kernel-start estimate in more cases where dmesg has lost the boot.
+- Count a suspend or hibernation as a sleep only once the kernel has frozen
+  the tasks.
+- Give the userspace time as a lower bound (≥) when a deep sleep or
+  hibernation falls within the boot's burst.
+- List the backup of a failing drive first on the checklist, and the
+  ry-install rerun before the ry-verify run that checks it.
+- Rate a restart or regulatory domain that ry-install missed `INFO`, not `LOW`,
+  once a boot has applied it, and stop advising a full install for it.
+- Stop holding ry-install's version and profile against a ry-verify log of
+  another boot or machine.
+- Advise a manual step, not the same rerun, where a masked or missing unit
+  blocked a restart, or systemd-resolved cannot read its drop-ins.
+- List the command that installs a missing cpupower, BlueZ or NetworkManager
+  package before the full install, which does not add it.
+- Repeat the hardware override in the rerun of a ry-install run that used it.
+- Keep the whole command of ry-verify's boot repair hints, also after a colon
+  or `then`, and of ry-install's records on the checklist.
+- List the steps for an unpaired log in order: capture, ry-verify, new report.
+- Show ry-verify's reason why udev ignores a rule beside the failed check.
+- List the numbered manual and recovery steps of ry-install in Section 9.3.
+- Say in Section 9 when the log of a single-file ry-install run was cut, and
+  in Section 9.2 how many `FAIL` and `WARN` records a log lacks at least.
+- Give every drive that inxi lists a row in the system health table, and the
+  fan speeds their unit.
+- Stop labeling a stale `root=UUID=` in a boot entry `[root UUID]`, as if it
+  were the mounted root.
+- Explain the startup noise of more Plasma programs and of the desktop portal
+  as `INFO`.
+- Sort dmesg lines of `ixgbe`, `amd-pmf`, `snd-usb-audio` and other drivers,
+  and those reworded in Linux 7.0 and 7.3, into their subsystems, not Other.
+- Say in Appendix A how to name a D-Bus unit with a redacted name and what to
+  check when the wallet stays locked.
+- Correct the advice on sched_ext schedulers and kernel taints, and the
+  explanations of Wi-Fi firmware timeouts and truncated workqueue names.
+- Call a stretch without dmesg output a pause throughout the report, and a
+  cross-check that settles nothing open.
+- Keep the ry-verify diamond visible on the uptime strip when the bug report
+  was captured shortly after the run.
+- Correct the labels of chart axes: no time before the kernel start, no stray
+  minute after the date and a comma in 1,000 and more.
+- Set monospace text in tables on its row's baseline, and keep a unit on the
+  line of its number in table heads.
+- Close gaps in the frames of finding cards and cover tiles, and set an
+  action's title in Section 3 nearer to its own commands.
+- Draw the same charts when `MPL_IGNORE_SYSTEM_FONTS` is set, which hid IBM
+  Plex Sans from matplotlib 3.11.
+- Name the file in the message when a full disk or temporary directory stops a
+  build.
+- Give the reason and, if known, the file when an installed Python module does
+  not load, as after a partial upgrade.
+- Report a Ctrl-C while a font is read as an interrupt alone, not also as a
+  damaged font.
+- Restore the ReportLab settings that a calling program had at the call, so
+  that its later PDFs keep their date and font.
+- Correct the README and the guide on `--check`, finding keys, sleeps in the
+  dmesg chart, redacted names and display limits.
 - Correct the guide on the cover's unit failures, the installation findings
   that `--compare` withholds and the list of pending changes.
+
+### Security
+
+- Mask the serial numbers of USB sound cards, Steam Controllers and drives in
+  the names that PipeWire, the kernel and UDisks2 give them.
+- Mask a login after an escaped separator, as in `mnt-backup\x2dlogin.mount`,
+  and a login with a hyphen in a unit name.
+- Mask UUIDs written with underscores, as in KDE Connect IDs.
+- Mask a connection name without `.nmconnection` in full when another path
+  follows it.
+- Mask an email address right before a digit, an underscore or an accented
+  letter.
+- Mask an IPv6 address before a short port number or a period and a digit,
+  after an ellipsis, and after another one's zone and a hyphen.
 
 ## [7.42.0] - 2026-12-22
 
@@ -1168,7 +1274,7 @@ the next one.
 - Make the PDF byte-reproducible, dated by `SOURCE_DATE_EPOCH` or the issue
   date.
 
-[Unreleased]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/9f27868da668390fa87faf44c1d5ac2bbca7a7df...HEAD
+[7.43.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/9f27868da668390fa87faf44c1d5ac2bbca7a7df...HEAD
 [7.42.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/dd5c5227ce2dd26ab488ed01b54876d35ebc63db...9f27868da668390fa87faf44c1d5ac2bbca7a7df
 [7.41.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/3ee6fb11858b214801313f8ea79052b6a0fc1930...dd5c5227ce2dd26ab488ed01b54876d35ebc63db
 [7.40.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/4336579747e29314a4e044e436d17b171bfae50d...3ee6fb11858b214801313f8ea79052b6a0fc1930
