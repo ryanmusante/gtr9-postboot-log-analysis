@@ -6,16 +6,18 @@ Build a post-boot report for a GTR9 Pro running CachyOS. `build_report.py` reads
 
 The report opens with findings, evidence and actions, followed by system health, boot timing, dmesg, the journal, verification and, if supplied, installation results.
 
-**Inside the PDF.** The guide explains which logs belong together, how to read incomplete comparisons and how the boot timeline handles clock changes. Sections 8 and 9 cover evidence and privacy limits.
+**Inside the PDF.** The guide explains which logs belong together, how to read incomplete comparisons and how the boot timeline handles clock changes. Sections 8 and 9 cover evidence and privacy limits. The guide is a PDF/X-4 file for print, so page numbers and bookmarks take the place of links.
 
 ## Quick Start
 
 > [!WARNING]
 > The **generated report** embeds the original logs, including unmasked identifiers, unless you pass `--no-attach`. Review the visible text before sharing. The [documentation PDF](README.pdf) is a separate guide.
 >
-> Run `cachyos-bugreport.sh` as root and answer **no** when it offers to upload the log.
+> Run `cachyos-bugreport.sh` with `sudo`. Only then does it redact your login. Answer **no** when it offers to upload the log.
 
 ```fish
+git clone https://github.com/ryanmusante/gtr9-postboot-log-analysis.git ~/src/gtr9-postboot-log-analysis
+cd ~/src/gtr9-postboot-log-analysis
 sudo pacman -Syu --needed python-reportlab python-matplotlib python-svglib python-pillow ttf-ibm-plex
 chmod +x build_report.py
 sudo cachyos-bugreport.sh
@@ -25,7 +27,7 @@ sudo cachyos-bugreport.sh
     --install (path sort ~/ry-install/logs/*/install-2*.jsonl)[-1]
 ```
 
-Run these commands from the directory containing `build_report.py`. The builder writes `post-boot-log-analysis-<capture date>.pdf` there. A later report for the same capture date overwrites the first. Use `--out` to keep both. If the builder produces no PDF, check the error message and [exit code](#exit-codes).
+From `chmod` on, run these commands in the directory containing `build_report.py`. The builder writes `post-boot-log-analysis-<capture date>.pdf` there. A later report for the same capture date overwrites the first. Use `--out` to keep both. If the builder produces no PDF, check the error message and [exit code](#exit-codes).
 
 **Read the report.** Start with the verdict and the action checklist on the cover. Work through the actions in order and confirm each with its completion test. See [The Report](#the-report).
 
@@ -61,7 +63,7 @@ Only the PDF's path, `--help` and `--version` go to stdout. Messages, the `--che
 | `--verify PATH` | Required. The JSONL log of a ry-verify `--verify` run (`verify-*.jsonl`). The builder refuses a `--check` log. |
 | `--install PATH` | The JSONL log of a ry-install run, `install-2*.jsonl` or `install-file-*.jsonl`. It adds report section 9 and its findings. |
 | `--out PATH` | The output PDF. The default is `./post-boot-log-analysis-<capture date>.pdf`. Without a readable capture date, the name takes the date of the ry-verify start, else `undated`. |
-| `--brief` | Build only the cover, the contents page and report sections 1 to 3, about six pages for paper. The default name ends in `-brief.pdf`. |
+| `--brief` | Build only the cover, the contents page and report sections 1 to 3, about six pages for paper. It leaves out the [cross-checks](#cross-checks), so run `--check` first. The default name ends in `-brief.pdf`. |
 | `--json PATH` | Also write the findings as a [JSON summary](#json-summary). |
 | `--compare PATH` | [Compare](#comparing-runs) with the JSON summary of an earlier run. |
 | `--no-attach` | Leave the inputs out of the PDF. |
@@ -78,10 +80,10 @@ The run exits `2` if you omit `--bugreport` or `--verify` or combine `--check` w
 
 | Code | Meaning |
 |---|---|
-| `0` | The report is built, or `--check` could parse the inputs. A differing [cross-check](#cross-checks) is reported and does not change the exit code. |
+| `0` | The report is built, or `--check` could parse the inputs. A differing [cross-check](#cross-checks) does not change the exit code. |
 | `1` | The build or check failed. See [Diagnose Exit 1](#diagnose-exit-1). Help or version output lost to a closed, full or broken stdout. |
 | `2` | Invalid arguments, a conflicting output path or an invalid `SOURCE_DATE_EPOCH`. See [Usage](#usage) and [Environment Overrides](#environment-overrides). |
-| `3` | The preflight failed. A Python module, a font file or an input is missing or unreadable. An input that is not a regular file or a font that is not TrueType also exits `3`. |
+| `3` | The preflight failed. A Python module is missing or does not load, or a font file or an input is missing or unreadable. An input that is not a regular file or a font that is not TrueType also exits `3`. |
 | `130` | Ctrl-C, `SIGTERM` or `SIGHUP` ended the run. Nothing is written unless the message names a file already replaced. |
 
 See section 4 of the [guide](README.pdf) for import checks and ignored signals.
@@ -89,7 +91,7 @@ See section 4 of the [guide](README.pdf) for import checks and ignored signals.
 ### Diagnose Exit 1
 
 - **Inputs.** An input has the wrong format or is a log of the wrong mode, or the `--compare` file is no JSON summary. The logs can also name too many home directories. See [Privacy and Reliability](#privacy-and-reliability).
-- **Outputs.** An output cannot be written, the temporary directory for the charts (`$TMPDIR`, else `/tmp`) is full, or the current directory no longer exists. The message names the file that could not be written. If the JSON summary fails after the PDF has replaced its target, the message also names the PDF.
+- **Outputs.** An output cannot be written, the temporary directory for the charts (`$TMPDIR`, else `/tmp`) is full, or the current directory no longer exists. The message names the file or directory that could not be written. If the JSON summary fails after the PDF has replaced its target, the message also names the PDF.
 - **Build.** The layout does not settle, a page reference stays unresolved or svglib cannot convert a figure whole.
 
 ## Environment Overrides
@@ -113,7 +115,7 @@ The report has a cover, a contents page, eight sections (nine with a ry-install 
 | 2 Findings | A card for each bug-report finding that calls for action, then the watch items and settings. |
 | 3 Actions | Each action with its fish commands, if any, one line each. |
 | 4 System health | The ry-verify and ry-install results, the hardware checks and the CPU scheduler with result, detail and source. The lines each error class matched in dmesg and in each journal boot. |
-| 5 Boot | The boot chart, boot activity by subsystem, the milestones and captures with the step between them and the longest pauses in dmesg during the boot. |
+| 5 Boot | The boot chart, boot activity by subsystem, the milestones, tool runs and bug-report capture with the time between them and the longest pauses in dmesg during the boot. |
 | 6 dmesg | Each subsystem's lines per boot phase, its lines with [failure keywords](#counting) and the rules they match. The chart and messages after the boot, the sources of failure-keyword lines and repeated warnings. |
 | 7 Journal | An overview per boot, the timeline, entries by process, repeated warnings, messages new in the current boot and the unit failures systemd logged. |
 | 8 ry-verify | Results by section, failures and warnings with ry-verify's hints, then the notes. |
@@ -121,13 +123,13 @@ The report has a cover, a contents page, eight sections (nine with a ry-install 
 | Appendix A | The `INFO` findings, each with what it means. |
 | Appendix B | The inputs with their full SHA256, the cross-checks and the method, including where each finding's advice comes from. |
 
-**Verdict.** It reads `Healthy` only where the builder could read dmesg and the journal in full. Otherwise its summary says what is missing and counts the lines not read, even beside a `HIGH` or `MED` finding.
+**Verdict.** It reads `Healthy` only where the builder could read dmesg and the journal in full, though a missing log of the previous boot, as on a first boot, does not rule it out. Otherwise its summary says what is missing and counts the lines not read, even beside a `HIGH` or `MED` finding.
 
 **Counts.** The cover counts the findings by severity, the watch items, the dmesg lines and the journal entries. It also counts ry-verify's `FAIL`, `WARN` and `GEN_FAIL` results and ry-install's `FAIL`, `WARN` and `DEFER` rows. A dash marks a log of which no line could be read. The tiles show the error classes, the time to root mount, unit failures, GPU memory and temperatures.
 
 **Uptime strip.** It marks the boot phases, the first line of each bug-report finding that calls for action, the ry-verify run and the bug-report capture. Its caption names the findings it leaves out because their first line may have no time since kernel start.
 
-**Action checklist.** Each action names the findings it answers and its completion test. A long checklist runs onto the next page.
+**Action checklist.** Each action names the findings it answers and its completion test. The commands are in report section 3. A long checklist runs onto the next page.
 
 **Every page.** The footer names the generator, the capture date and the first eight hex digits of each input's SHA256. Without a capture date it gives the ry-verify run's date, labeled so. After the cover, the header names the machine, the `HIGH`, `MED` and `LOW` counts and the section.
 
@@ -157,7 +159,7 @@ See section 6 of the [guide](README.pdf) for the conditions of a `Healthy` verdi
 - `install-pairing` — The ry-install log comes from another system.
 - `install-pair` — The ry-install log differs from a paired ry-verify log in version or profile, or the install ended after ry-verify started.
 - `install-unfinished` — The ry-install run did not finish.
-- `install-boot-critical` — The ry-install run exited `4` or logged the verdict `FAIL-BOOT-CRITICAL` or `DO NOT REBOOT`.
+- `install-boot-critical` — The ry-install run exited `4`, logged the verdict `FAIL-BOOT-CRITICAL` or logged `DO NOT REBOOT`.
 
 ### Comparing Runs
 
@@ -175,7 +177,7 @@ See section 6 of the [guide](README.pdf) for the conditions of a `Healthy` verdi
 - The ry-install run summary marks the step `SKIP`.
 - This run's ry-install log is older than the earlier run's.
 - This run redeployed a single file, and the earlier one was a full install or redeployed another file.
-- The earlier run logged a `WARN` when it redeployed a file that a post-hook applies live, and this one is a full install that did not apply that file in a step of its own.
+- The earlier run logged a `WARN` when it redeployed a file that a post-hook applies live, and this one is a full install that did not apply that file in a step of its own. A post-hook is the step, such as a restart, a reload or a boot rebuild, that ry-install runs after a single-file redeploy.
 
 Section 7 of the [guide](README.pdf) lists every case.
 
@@ -206,7 +208,7 @@ Section 8 of the [guide](README.pdf) explains each step with its exceptions and 
 | `interrupted` | A signal ended the run. |
 | `unknown` | The log has no footer or no exit code, so it does not state how the run ended. |
 
-**Incomplete ry-verify logs.** In a paired log, `interrupted` or `unknown` is a `LOW` finding, because the log says nothing of the checks past its last record. After a failed write, as on a full disk, ry-verify counts on but logs nothing. Missing `FAIL` or `GEN_FAIL` records are a `MED` finding, and missing `WARN` records alone a `LOW` one. A rerun answers each of them.
+**Incomplete ry-verify logs.** In a paired log, `interrupted` or `unknown` is a `LOW` finding, because the log says nothing of the checks past its last record. After a failed write, as on a full disk, ry-verify keeps counting but logs only its footer, if there is room. Missing `FAIL` or `GEN_FAIL` records are a `MED` finding, and missing `WARN` records alone a `LOW` one. A rerun answers each of them.
 
 ### Pairing
 
@@ -214,7 +216,7 @@ Section 8 of the [guide](README.pdf) explains each step with its exceptions and 
 
 **Later run.** A ry-verify log does not name its boot. If the run is stamped more than five minutes after the capture, it can belong to a later boot. The check of its start then stays open, and the log still counts as paired.
 
-**ry-install log.** It describes the captured system when its CPU vendor matches inxi's and its root file system matches the bug report's. If the bug report names no root file system, a paired ry-verify log's stands in for it. When one differs, a single `LOW` finding replaces all others the log would make. Its action lists this system's ry-install logs.
+**ry-install log.** It describes the captured system when its CPU vendor matches inxi's and its root filesystem matches the bug report's. If the bug report names no root filesystem, a paired ry-verify log's stands in for it. When one differs, a single `LOW` finding replaces all others the log would make. Its action lists this system's ry-install logs.
 
 **Order and version.** Beside a paired ry-verify log, a ry-install log of another version or profile, or one that ended after ry-verify started, adds one `LOW` finding. Rerun both tools to answer it. If only the order is wrong, reboot, capture a new bug report and rerun ry-verify alone.
 
@@ -225,7 +227,7 @@ Section 8 of the [guide](README.pdf) explains each step with its exceptions and 
 | `FAIL` row | `MED`, with the row's check and evidence. |
 | `WARN` row | `LOW`, with the row's check and evidence. The row of a restart or a regulatory domain that the next boot makes up for is rated like a `DEFER` row. |
 | `DEFER` row | `LOW` until the captured boot starts after the install ends. The step has applied then, and the row is `INFO`. See [Boot Timeline](#boot-timeline). |
-| No whole run summary | One finding per status ry-install counted, `MED` for `FAIL` and `LOW` for `WARN`. A failing exit makes the `FAIL` one even uncounted. |
+| No whole run summary | One finding per status ry-install counted, `MED` for `FAIL` and `LOW` for `WARN`. A failing exit makes the `FAIL` one even without a counted `FAIL`. |
 | `FAIL-BOOT-CRITICAL` result or run summary, or `DO NOT REBOOT` record | `HIGH`, even if the run was interrupted. |
 | `interrupted` or `unknown` result | `LOW`. |
 
@@ -235,7 +237,7 @@ These findings get no cards. The register links a row's finding to its row in re
 
 Each rule names a message class: where it appears, the patterns that recognize it, its severity, what it means and what to do. The first matching rule claims a line. A systemd unit result of `oom-kill` also counts as an out-of-memory kill.
 
-- **Redacted words.** `cachyos-bugreport.sh` redacts the login, the host name (from `cachyos-settings` 1.4.2 on, not `cachyos`) and, from 1.4.5 on, Wi-Fi network names wherever they stand as words. The builder puts the login back before it matches a line. A redacted host or network name can still keep a rule from matching. Quotes keep the placeholder.
+- **Redacted words.** `cachyos-bugreport.sh`, run with `sudo`, always redacts the login and the host name (from `cachyos-settings` 1.4.2 on, not `cachyos`), and from 1.4.5 on also Wi-Fi network names, wherever they stand as words. The builder puts the login back before it matches a line. A redacted host or network name can still keep a rule from matching. Quotes keep the placeholder.
 - **Call traces.** A kernel call trace is a `NOTE` within 50 lines below the line that heads it, such as an OOM report or a hung task. Any other trace makes a `LOW` finding.
 - **Related lines.** A rule with context patterns also claims the other lines of the same event, within three lines after a line it claims and from the same source.
 - **Mitigation.** A ry-verify `OK` record that shows a finding's mitigation lowers it to `INFO` and is cited, unless a `FAIL`, `GEN_FAIL` or `WARN` record contradicts it.
@@ -265,7 +267,7 @@ critical temperature · hardware protection
 
 ### Boot Timeline
 
-**Boot phases.** The kernel phase runs until init starts and the initrd phase until the switch to the root file system. Userspace runs until the boot's burst of dmesg lines ends. A phase dmesg does not bound is left out.
+**Boot phases.** The kernel phase runs until init starts and the initrd phase until the switch to the root filesystem. Userspace runs until the boot's burst of dmesg lines ends. A phase dmesg does not bound is left out.
 
 **Burst.** The burst ends at the first 30 s pause after the last milestone, in a window of 600 s. Without a pause, it is cut at the window's last line, and userspace lasts at least its span (≥).
 
@@ -279,13 +281,13 @@ Messages after the first suspend or hibernation entry or before the journal's la
 
 **Clock steps.** An NTP correction or a daylight saving change can step the journal's clock. Entries before the first confirmed post-step entry have no elapsed time. The uptime strip omits findings whose first line may fall there.
 
-**Tool runs.** The timeline, the uptime strip, the boot chart, the pairing checks and the `DEFER` rows share one assessment of each run. The report places a run before or in the boot and gives it a time only where every clock that can have stamped it agrees. A run stamped after the capture, for ry-verify more than five minutes after it, can lie in a later boot and gets no time. A ry-verify run without a time appears in the timeline table only.
+**Tool runs.** The timeline, the uptime strip, the boot chart, the pairing checks and the `DEFER` rows share one assessment of each run. The report places a run before or in the boot and gives it a time only where every clock that could have stamped it agrees. A run stamped after the capture, for ry-verify more than five minutes after it, can lie in a later boot and gets no time. A ry-verify run without a time appears in the timeline table only.
 
 **Time zones.** journalctl prints the journal in the time zone of the capture. If a run was logged in another UTC offset, the timeline converts it to the one the bug report's `date` line states, such as `-03` or `UTC`. An abbreviation such as `EST` states none.
 
-**Sleep.** dmesg's clock stops in deep sleep (S3) and in hibernation and runs on in suspend-to-idle (`s2idle`). The chart of dmesg after the boot marks each sleep that begins after the boot's burst. After one that stopped the clock, the uptime strip times a finding by the journal alone. If dmesg can have lost such a sleep, there is no kernel-start estimate. Report sections 5 and 6.1 then say that a sleep is possibly not counted.
+**Sleep.** dmesg's clock stops in deep sleep (S3) and in hibernation and runs on in suspend-to-idle (`s2idle`). The chart of dmesg after the boot marks each sleep that begins after the boot's burst. After one that stopped the clock, the uptime strip times a finding by the journal alone. If dmesg may have lost such a sleep, there is no kernel-start estimate. Report sections 5 and 6.1 then say that a sleep is possibly not counted.
 
-Section 8.6 of the [guide](README.pdf) lists the signs of a clock step and the clocks that can have stamped a run.
+Section 8.6 of the [guide](README.pdf) lists the signs of a clock step and the clocks that could have stamped a run.
 
 ### Cross-Checks
 
@@ -303,14 +305,14 @@ Section 8.6 of the [guide](README.pdf) lists the signs of a clock step and the c
 
 | Log | Check |
 |---|---|
-| ry-verify log | Compare its CPU vendor with inxi's. Compare its root file system, kernel release and kernel command line tokens with the bug report's. Compare its start with the kernel start or, without an estimate, with the previous boot's last journal entry. |
-| ry-install log | Compare its CPU vendor and root file system as under [Pairing](#pairing) and its end with the kernel start. Compare its version and profile with a paired ry-verify log's and its end with that run's start. |
+| ry-verify log | Compare its CPU vendor with inxi's. Compare its root filesystem, kernel release and kernel command line tokens with the bug report's. Compare its start with the kernel start or, without an estimate, with the previous boot's last journal entry. |
+| ry-install log | Compare its CPU vendor and root filesystem as under [Pairing](#pairing) and its end with the kernel start. Compare its version and profile with a paired ry-verify log's and its end with that run's start. |
 
 If one reading of a ry-verify run's start or end puts it in the boot and another before it, the run counts as the boot's. The check names that reading.
 
 ### Quotes and Actions
 
-**Line references.** BR is a line of the bug report, VJ of the ry-verify log and IJ of the ry-install log, blank lines counted. A card quotes each evidence line as logged and lists the line numbers in its Lines row. Journal quotes leave out the host name. The message tables of report sections 6 and 7 give counts instead of line numbers.
+**Line references.** BR is a line of the bug report, VJ of the ry-verify log and IJ of the ry-install log, blank lines counted. A card quotes up to eight evidence lines as logged and lists the line numbers in its Lines row. Journal quotes leave out the host name and, unless the boot spans several days, the date. The message tables of report sections 6 and 7 give counts instead of line numbers.
 
 **Sources.** A finding's meaning and advice come from its rule in `RULES`, written for this host, or from the ry-verify or ry-install record it quotes. Its commands come from that rule's task, the evidence, a rerun or the hints those tools logged. The builder looks nothing up online.
 
@@ -343,7 +345,7 @@ After `sudo -v`, the checklist uses the same script-path rules, falling back to 
 
 The ry-install rerun comes before any ry-verify run, so that ry-verify checks its result. If the rerun also calls for a reboot, it comes last and asks for ry-verify again.
 
-Above the action, the checklist shows up to six `FAIL` and `WARN` rows, or up to six records without a whole run summary, and counts the rest. This evidence also appears when a reboot or verification replaces the rerun. A file whose bytes are unchanged can pass a redeploy without running its post-hook. Use the action and completion test together.
+Comments above the rerun show up to six `FAIL` and `WARN` rows or, if the log lacks a whole run summary, up to six records, and count the rest. This evidence also appears when a reboot or verification replaces the rerun. A file whose bytes are unchanged can pass a redeploy without running its post-hook. Use the action and completion test together.
 
 | Condition | Action |
 |---|---|
@@ -373,9 +375,9 @@ A NetworkManager restart deferred over Wi-Fi will be deferred again over the sam
 
 ### Figures and Missing Data
 
-**Figures.** The report has five: the boot chart, boot activity by subsystem, dmesg after the boot, the journal timeline and ry-verify results by section. The journal timeline uses a log scale once a bar holds 20. The boot chart covers the burst and the captures up to twice its length, within 600 s of the kernel start. A later capture appears in the timeline table and on the uptime strip.
+**Figures.** The report has five: the boot chart, boot activity by subsystem, dmesg after the boot, the journal timeline and ry-verify results by section. The journal timeline uses a log scale once a bar holds 20. The boot chart covers the burst and, up to twice its length, the ry-verify run and the bug-report capture, within 600 s of the kernel start. A later one appears in the timeline table and on the uptime strip.
 
-**Missing data.** A log section without content is one sentence, which counts any lines that could not be read. A journal boot that the bug report lacks or of which no line could be read counts as not read, never as zero. A figure without data is left out, and its section says so.
+**Missing data.** A log section without content is one sentence, which counts any lines that could not be read. A journal with such lines also keeps its overview table. A journal boot that the bug report lacks or of which no line could be read counts as not read, never as zero. A figure without data is left out, and its section says so.
 
 ## Privacy and Reliability
 

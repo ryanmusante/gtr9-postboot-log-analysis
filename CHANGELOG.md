@@ -5,7 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions are MAJOR.MINOR.PATCH. There is no entry for 7.24, 7.26 to 7.29, 7.37
 or 7.38. A release that was not published on its own has the date and link of
-the next one.
+the next one. The last changes of 6.0.0 were first published with 7.0.0, and
+those of 7.0.0 with 7.1.0.
+
+## [Unreleased]
+
+### Added
+
+- Add to the README's Quick Start the commands that clone the repository.
+
+### Changed
+
+- Make the [guide](README.pdf) a PDF/X-4 file for print, with page numbers in
+  place of links.
+- Use the terms capture and filesystem consistently in the README and the
+  guide.
+
+### Fixed
+
+- Say in the README and the guide that `--brief` leaves out the cross-checks
+  and that the verdict can read `Healthy` without a log of the previous boot.
+- Say that `cachyos-bugreport.sh` redacts your login only when run with
+  `sudo`.
+- Say in the README and the guide that a Python module that does not load
+  exits `3`.
+- Correct the README on exit code `1`, the evidence on a card and a journal
+  without a readable line.
+- Say in the README and the guide what a post-hook is, where the checklist's
+  commands stand and that ry-verify still logs its footer after a failed
+  write.
+- Say in the guide what to do when systemd-resolved cannot read its drop-ins.
+- Correct entries of this changelog from 7.0.0 to 7.43.0, and name the
+  releases that first published the last changes of 6.0.0 and 7.0.0.
 
 ## [7.43.0] - 2026-12-30
 
@@ -17,9 +48,10 @@ the next one.
   such as the missing drive of an `/etc/fstab` entry.
 - List the checks behind each ry-verify finding (`checks`) and the start of the
   ry-install run (`started`) in the JSON summary.
-- Link the [post-boot log analysis guide](README.pdf) from the README.
-- Add a diagram showing how input logs contribute to a report and a reference
-  table for interpreting boot times across clock changes.
+- Add a [post-boot log analysis guide](README.pdf) in place of the PDF copy of
+  the README.
+- Add to the guide a diagram showing how input logs contribute to a report and
+  a reference table for interpreting boot times across clock changes.
 
 ### Changed
 
@@ -31,8 +63,9 @@ the next one.
 - Shorten this changelog to one short entry for each notable change.
 - Give the README the same structure, terms and formatting as the READMEs of
   ry-install and ry-verify.
-- Clarify the conditions for reporting missing verification records, the scope
-  of the 4,096-character limit and the checks for completed runs.
+- Clarify in the README and the guide the conditions for reporting missing
+  verification records, the scope of the 4,096-character limit and the checks
+  for completed runs.
 - Distinguish the documentation PDF from a generated report and describe the
   privacy implications of attaching the original logs.
 - Keep commands in the running text of the guide on one line, so that they
@@ -68,7 +101,7 @@ the next one.
 - Count a suspend or hibernation as a sleep only once the kernel has frozen
   the tasks.
 - Give the userspace time as a lower bound (≥) when a deep sleep or
-  hibernation falls within the boot's burst.
+  hibernation hides whether a pause ended the boot's burst.
 - List the backup of a failing drive first on the checklist, and the
   ry-install rerun before the ry-verify run that checks it.
 - Rate a restart or regulatory domain that ry-install missed `INFO`, not `LOW`,
@@ -99,10 +132,10 @@ the next one.
   check when the wallet stays locked.
 - Correct the advice on sched_ext schedulers and kernel taints, and the
   explanations of Wi-Fi firmware timeouts and truncated workqueue names.
-- Call a stretch without dmesg output a pause throughout the report, and a
-  cross-check that settles nothing open.
-- Keep the ry-verify diamond visible on the uptime strip when the bug report
-  was captured shortly after the run.
+- Call a stretch without dmesg output a pause throughout the report, and mark
+  a cross-check that settles nothing as `open`.
+- Keep the ry-verify diamond visible on the uptime strip when the run and the
+  bug-report capture lie close together.
 - Correct the labels of chart axes: no time before the kernel start, no stray
   minute after the date and a comma in 1,000 and more.
 - Set monospace text in tables on its row's baseline, and keep a unit on the
@@ -441,7 +474,7 @@ the next one.
 - Add `--install PATH` to read the log of a full or one-file ry-install run
   (7.304.0 or 7.305.0) and attach it to the PDF.
 - Add Section 9 on the ry-install run, with the manual steps it leaves, and
-  show the run on the cover and in the key facts, Section 4, timeline and
+  show the run on the cover and in the key facts, Section 4, the timeline and
   Appendix B.
 - Rate ry-install results: `HIGH` if boot-critical or `DO NOT REBOOT`, `MED`
   for `FAIL`, `LOW` for `WARN` or `DEFER` and `INFO` for an applied `DEFER`.
@@ -505,8 +538,9 @@ the next one.
 
 ### Changed
 
-- Show `journalctl`, `coredumpctl` and `findmnt` commands in more ry-verify
-  hints as suggestions, and cite the record each one fixes.
+- Show `journalctl`, `coredumpctl` and `findmnt` commands in ry-verify's
+  `FAIL` and `WARN` records as suggestions, and cite each hint with the record
+  it belongs to.
 - Show ry-verify's hints in the row of their failure (Section 8.2), and make
   one row of 3 or more notes worded alike (Section 8.3).
 - Extend the tested versions to ry-verify 7.265.0 to 7.302.0.
@@ -809,11 +843,11 @@ the next one.
   the wording of two findings.
 - Fail before layout when the default output name is a directory, and ignore a
   relative `XDG_DATA_HOME`.
+- Leave a nil UUID in a unit name unmasked.
 
 ### Security
 
-- Mask email addresses with several domain labels (`a.b@mail.example.com`),
-  but not a nil UUID in a unit name.
+- Mask email addresses with several domain labels (`a.b@mail.example.com`).
 
 ## [7.10.1] - 2026-11-03
 
@@ -884,9 +918,9 @@ the next one.
 
 - Add `--json` to write a summary and `--compare` to mark findings new, worse,
   better, same or resolved against an earlier one.
-- Add `--brief`, which builds only the cover and Sections 1 to 3.
-- Attach both inputs to the PDF unless `--no-attach` is given, and count the
-  failure keywords in Appendix B.3.
+- Add `--brief`, which builds only the cover, the contents page and Sections 1
+  to 3.
+- Attach both inputs to the PDF unless `--no-attach` is given.
 - Add a watch item for MT79xx Wi-Fi firmware timeouts, and list the process
   and ring-reset lines of a GPU hang.
 - Mark severities with squares, tally them in each running header and stripe
@@ -900,6 +934,7 @@ the next one.
   table when it would repeat another.
 - Name the inputs' SHA256 prefixes in the footer and the machine in the PDF's
   title, and show the bookmarks.
+- List the failure keywords in the README, no longer in Appendix B.3.
 
 ## [7.8.1] - 2026-10-27
 
@@ -954,7 +989,7 @@ the next one.
   `~/ry-install/ry-verify.fish`.
 - Limit the system health table to ry-verify and hardware checks, and name
   unreadable journal lines above the error classes.
-- Merge the boot phases table into the subsystem table, and move the phase
+- Merge the boot phases table into the subsystem table, and leave the phase
   durations to the boot chart's legend.
 
 ### Removed
@@ -968,8 +1003,8 @@ the next one.
 
 - Cut long ry-verify and unit-failure tables to their first rows and a count,
   and label crowded charts less.
-- Show milestones past 600 s in the boot chart and the ry-verify run as a bar,
-  and give the longest silence with its span.
+- Name milestones past 600 s in the boot chart's caption, draw the ry-verify
+  run as a bar and give the longest silence with its span.
 
 ### Fixed
 
@@ -1187,8 +1222,8 @@ the next one.
 
 ### Fixed
 
-- Quote names in fish commands, look up a failed unit in its own boot and
-  manager and offer `coredumpctl` for core dumps.
+- Quote names in commands by fish's own rules, look up a failed unit in its
+  own boot and manager and offer `coredumpctl` for core dumps.
 - Count ry-verify's records when its footer is missing, and refuse a footer
   count that is no whole number (exit `1`).
 - Number lines as `rg -n` does, also past a form feed, and show C1 controls
@@ -1274,7 +1309,8 @@ the next one.
 - Make the PDF byte-reproducible, dated by `SOURCE_DATE_EPOCH` or the issue
   date.
 
-[7.43.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/9f27868da668390fa87faf44c1d5ac2bbca7a7df...HEAD
+[Unreleased]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/4bc33c1a13e6444b2863da6bf2c78c8d74f3acc7...HEAD
+[7.43.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/9f27868da668390fa87faf44c1d5ac2bbca7a7df...4bc33c1a13e6444b2863da6bf2c78c8d74f3acc7
 [7.42.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/dd5c5227ce2dd26ab488ed01b54876d35ebc63db...9f27868da668390fa87faf44c1d5ac2bbca7a7df
 [7.41.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/3ee6fb11858b214801313f8ea79052b6a0fc1930...dd5c5227ce2dd26ab488ed01b54876d35ebc63db
 [7.40.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/4336579747e29314a4e044e436d17b171bfae50d...3ee6fb11858b214801313f8ea79052b6a0fc1930
