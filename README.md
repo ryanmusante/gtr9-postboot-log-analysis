@@ -29,7 +29,7 @@ sudo cachyos-bugreport.sh
     --install (path sort ~/ry-install/logs/*/install-2*.jsonl)[-1]
 ```
 
-**Read the report.** Start with the verdict and the action checklist on the cover. Work through the actions in order and confirm each with its completion test. See [The Report](#the-report).
+**Read the report.** Start with the verdict and the action checklist on the cover. Work through the actions in order and confirm each with its completion test. Some commands come from the logs, so read each one before you run it. See [The Report](#the-report).
 
 **Report file.** The builder writes `post-boot-log-analysis-<capture date>.pdf` to the current directory. A later report for the same capture date overwrites the first. Use `--out` to keep both.
 
@@ -127,7 +127,7 @@ The report has a cover, a contents page, eight sections (nine with a ry-install 
 | Appendix A | The `INFO` findings, each with its meaning. |
 | Appendix B | The inputs with their full SHA256, the cross-checks and the method, including where each finding's advice comes from. |
 
-**Verdict.** It reads `Healthy` only if there is no `HIGH` or `MED` finding and the builder could read dmesg and the journal in full. A missing log of the previous boot, as on a first boot, does not rule it out. The summary below the verdict says what is missing and counts the lines not read.
+**Verdict.** It reads `Healthy` only if there is no `HIGH` or `MED` finding and the builder could read every captured line of dmesg and the journal. It covers only what the capture holds. Once dmesg has lost its first lines, hardware errors and abnormal resets go unchecked, and the verdict stays the same. A missing log of the previous boot, as on a first boot, does not rule it out. The summary below the verdict says what is missing and counts the lines not read.
 
 **Counts.** The cover counts the findings by severity, the watch items, the dmesg lines and the journal entries. It also counts ry-verify's `FAIL`, `WARN` and `GEN_FAIL` results and ry-install's `FAIL`, `WARN` and `DEFER` rows. A dash marks a log of which no line could be read.
 
@@ -176,7 +176,7 @@ See section 6 of the [guide](README.pdf) for the conditions of a `Healthy` verdi
 - The verdict counts the new and the resolved findings.
 - The report names a summary from another machine as such, if inxi names the machine in both runs.
 
-**Not compared.** An earlier finding that this run cannot judge counts as not compared, never as resolved. The usual causes are:
+**Not compared.** An earlier finding that this run cannot judge counts as not compared, never as resolved. The new summary leaves it out, so keep comparing with the older one until a run can judge it. If `--json` names the `--compare` file, the new summary replaces the older one. The usual causes are:
 
 - A log is missing, comes from another system or boot, stopped early or lacks records.
 - ry-verify skipped a check or could not make it, for example after its sudo cache lapsed or without a connected Bluetooth headset.
@@ -322,7 +322,7 @@ Section 8.6 of the [guide](README.pdf) explains the estimate and lists the signs
 
 **ry-verify rerun.** The action runs the script by the path in the log header or, if the report cannot print that path in full, by `~/src/ry-verify/ry-verify.fish`. `sudo -v` comes first if sudo stopped the run or its cache lapsed. Comments above the command show the record that stopped the run, the checks that a lapsed sudo cache skipped and up to six suggestions or notes from ry-verify.
 
-**ry-install rerun.** After `sudo -v`, the action repeats the logged run, a full install or a single-file redeploy. The rerun comes before any ry-verify run, so that ry-verify checks its result. If the rerun also calls for a reboot, it comes last and asks for ry-verify again. Comments above the command show up to six `FAIL` and `WARN` rows or, if the log lacks a whole run summary, up to six records, and count the rest. After a boot-critical failure, reboot only once a rerun has succeeded.
+**ry-install rerun.** After `sudo -v`, the action repeats the logged run, a full install or a single-file redeploy. If a single-file log says that only the full install enables a unit or adds a package, the action starts that unattended install instead. The rerun comes before any ry-verify run, so that ry-verify checks its result. If the rerun also calls for a reboot, it comes last and asks for ry-verify again. Comments above the command show up to six `FAIL` and `WARN` rows or, if the log lacks a whole run summary, up to six records, and count the rest. After a boot-critical failure, an interrupted run or a log without a result, reboot only once a rerun has succeeded. The run can have stopped while it rebuilt the boot images.
 
 **Changes a rerun skips.** A rerun can skip a restart that a full install missed and the post-hook of an unchanged file. A post-hook is the step, such as a restart, a reload or a boot rebuild, that ry-install runs after a single-file redeploy. For these changes, the action is a reboot or manual work, then a ry-verify run. From ry-install 7.311.0 on, a rerun in the same boot retries changes recorded in `~/ry-install/pending-apply`.
 

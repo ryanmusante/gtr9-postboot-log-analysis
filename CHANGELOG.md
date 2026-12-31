@@ -34,6 +34,12 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
   output a pause throughout the report.
 - Give the README the same structure, terms and formatting as the READMEs of
   ry-install and ry-verify, and move long lists and exceptions to the guide.
+- Document that some commands in the report come from the logs, so each needs
+  a look before it runs.
+- Document what `Healthy` does not cover, and when a reboot must wait for a
+  ry-install rerun.
+- Document that a new JSON summary leaves out findings that its run could not
+  judge.
 - Document in the README's Quick Start how to clone the repository.
 - Shorten this changelog to one short entry for each notable change.
 
