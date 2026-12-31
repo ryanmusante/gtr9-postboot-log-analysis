@@ -511,7 +511,7 @@ class JsonlLog:
 
     @property
     def root_uuid(self) -> str:
-        """Return the root file system's UUID that the run resolved (its ROOT_UUID_OK record), or "" without one."""
+        """Return the root filesystem's UUID that the run resolved (its ROOT_UUID_OK record), or "" without one."""
         found = re.fullmatch(rf"uuid=({UUID})", self.events.get("ROOT_UUID_OK", (0, ""))[1])
         return found[1].lower() if found else ""
 
@@ -1356,7 +1356,7 @@ RULES = (
       context=(r"\bStarting \S+ ring reset\b", r"\bRing reset disabled by debug mask",
                r"\bRing \S+ reset (?:succeeded|failed|failure)\b", r"\bQueues reset on process ",
                r"\bdevice wedged\b", r"(?:_done|commit wait) timed out", r"\bPM: failed to ")),
-    R("storage-errors", "Storage or file-system errors", "Storage", "HIGH", ("dmesg",),
+    R("storage-errors", "Storage or filesystem errors", "Storage", "HIGH", ("dmesg",),
       (r"I/O error", rf"\b{BLOCK_ERRORS} error, {DEV} ", r"EXT4-fs error",
        rf"EXT4-fs \([^)]+\): (?:warning: mounting fs with errors|{ERROR_COUNT})",  # from an earlier mount
        r"EXT4-fs warning \([^)]+\): \S+ Filesystem error recorded from previous mount",
@@ -1373,14 +1373,14 @@ RULES = (
         r".*(?:[Cc]orrupt|[Ii]nconsistent|(?:[Rr]un|or) chkdsk(?! and mount)))"),  # save what Windows left behind
        (r"\b(?:ex)?FAT-fs \([^)]+\): (?:error, |Filesystem has been set read-only|Medium has reported failures"
         r"|Invalid boot checksum|.*[Cc]orrupted)"),
-       r"BTRFS:? (?:error|critical)",  # also "BTRFS: error (device …) in …", as btrfs forces the file system read-only
+       r"BTRFS:? (?:error|critical)",  # also "BTRFS: error (device …) in …", as btrfs forces the filesystem read-only
        r"XFS .*(?:[Cc]orrupt|CRC (?:error|mismatch)|Internal error|run xfs_repair)",
        r"nvme\d+: (?:controller is down|resetting controller due to )",  # "resetting controller" alone is nvme reset's
        r"nvme\d+: (?:Device not ready; aborting|Disabling device after reset failure)",
        r"nvme\d+: I/O (?:tag )?\d+ .*\bQID \d+ timeout, (?!completion polled)"),
-      "The kernel reported failed I/O or file-system damage; data on the affected device may be at risk.",
+      "The kernel reported failed I/O or filesystem damage; data on the affected device may be at risk.",
       "Check the drive with `sudo nvme log smart` on the device the evidence names (nvme-cli, which ry-install adds), "
-      "or with `sudo smartctl -a` (smartmontools, which CachyOS's installer selects by default), and run a file-system "
+      "or with `sudo smartctl -a` (smartmontools, which CachyOS's installer selects by default), and run a filesystem "
       "check from a live system, which also clears an error ext4 keeps from an earlier mount; btrfs keeps its error "
       "counts until `sudo btrfs device stats -z` on the mount point resets them."),
     R("machine-check", "Uncorrected hardware error", "CPU / memory", "HIGH", ("dmesg",),
@@ -1718,7 +1718,7 @@ EMAIL = re.compile(
     r"(?!(?:service|socket|timer|target|mount|slice|scope)(?![A-Za-z]))[A-Za-z]{2,}(?![A-Za-z]|\w[\w-]*\.\w)"
 )
 IDENTIFIERS = (
-    (re.compile(rf"root=UUID=(?!{NIL_UUID}){UUID}"), "root=UUID=[root UUID]"),  # the root file system, root=UUID=
+    (re.compile(rf"root=UUID=(?!{NIL_UUID}){UUID}"), "root=UUID=[root UUID]"),  # the root filesystem, root=UUID=
     (re.compile(rf"\buuid: (?!{NIL_UUID}){UUID}"), "uuid: [DMI UUID]"),  # the DMI system UUID
     (re.compile(rf"{HEX_BEFORE}[0-9a-fA-F]{{8}}-[0-9a-fA-F]{{4}}-domain"), "<USB4 domain ID>-domain"),
     (re.compile(rf"{HEX_BEFORE}(?!{NIL_UUID}){UUID}{HEX_AFTER}"), "[UUID]"),  # any other UUID
@@ -1999,6 +1999,7 @@ class Clocks(NamedTuple):
     # whether dmesg has lost the boot and lags inxi's uptime: a sleep lost with it stopped dmesg's clock, or the
     # journal's was set back since the last message, which looks the same
     lags: bool = False
+    gone: tuple[float, float] | None = None  # the previous boot's first and last stamp before its clock was set back
 
     @property
     def odd(self) -> bool:
@@ -2506,13 +2507,13 @@ def verify_anchor(phase: str, name: str) -> str:
 
 
 def root_uuid(br: BugReport) -> str:
-    """Return the root file system's UUID from the kernel command line, or "" without one (or with the nil UUID)."""
+    """Return the root filesystem's UUID from the kernel command line, or "" without one (or with the nil UUID)."""
     root = re.search(rf"root=UUID=(?!{NIL_UUID})({UUID})", br.cmdline)
     return root.group(1) if root else ""
 
 
 def other_root(br: BugReport, vj: VerifyLog) -> int | None:
-    """Return the line of ry-verify's root UUID record when it names another root file system than the bug report's."""
+    """Return the line of ry-verify's root UUID record when it names another root filesystem than the bug report's."""
     ours, theirs = root_uuid(br).lower(), vj.root_uuid
     return vj.events["ROOT_UUID_OK"][0] if ours and theirs and ours != theirs else None
 
@@ -2691,7 +2692,10 @@ def boot_clocks(br: BugReport, start: Estimate | None) -> Clocks:
         rest = [t for t in above if not within(found, t)]
         early += [reach(turn, t) for t in rest[:1]]
     sure = stated is not None and stated_zone(br.date_text) is not None
-    return Clocks(zero, start is not None, half, sure, (lo, hi), tuple(early), prior, lags)
+    entries = [e for e in br.journal if e.boot == "previous"]
+    old = [seconds(e.when) for e in entries if e.no < clock_step(entries)]
+    gone = (min(old), max(old) + 1) if old else None  # an entry is cut to the second
+    return Clocks(zero, start is not None, half, sure, (lo, hi), tuple(early), prior, lags, gone)
 
 
 def read_stamp(br: BugReport, clocks: Clocks, when: dt.datetime, verify: dt.datetime | None = None) -> Reading:
@@ -2712,14 +2716,17 @@ def read_stamp(br: BugReport, clocks: Clocks, when: dt.datetime, verify: dt.date
     inside = any(a < t < b + until for a, b, until in early for t in stamps)
     outside = any(t < b and (t < until + lo or clocks.prior > hi) for _, b, until in early for t in stamps)
     odd = clocks.odd and min(late) < clocks.prior + 86400  # two clocks lie less than a day apart
-    before, during = outside or odd or min(late) < hi, inside or max(late) > lo
-    sole, parted, how = not (inside or outside or odd), len(set(late)) > 1, ""
+    # The previous boot gave such a stamp, too, if its clock ran that far ahead before it was set back.
+    ahead = clocks.gone is not None and any(clocks.gone[0] <= t <= clocks.gone[1] for t in stamps)
+    before, during = outside or odd or ahead or min(late) < hi, inside or max(late) > lo
+    sole, parted, how = not (inside or outside or odd or ahead), len(set(late)) > 1, ""
     if min(late) < lo and max(late) > hi:
         how = "in the bug report's UTC offset" if late[-1] > hi else "in its own UTC offset"
     elif inside and max(late) < lo:
         how = "as stamped before the journal's clock stepped forward"
-    elif min(late) > hi and (outside or odd):
-        how = "on the captured boot's clock" if odd else "as stamped after the journal's clock stepped back"
+    elif min(late) > hi and (outside or odd or ahead):
+        own = odd or not outside
+        how = "on the captured boot's clock" if own else "as stamped after the journal's clock stepped back"
     elif before and during:
         how = "within the estimate's ±"
     side = "" if before and during else "before" if before else "during"
@@ -2816,8 +2823,8 @@ def foreign_log(
         cite = f"VJ {machine[0]}: {machine[1]} CPU, not {machine[2]}"
         out.append(Foreign(f"another machine ({cite})", f"run on another machine ({cite})", machine[0]))
     if (line := other_root(br, vj)) is not None:
-        fact = f"run on another root file system than the bug report's (VJ {line})"
-        out.append(Foreign(f"another root file system (VJ {line})", fact, line))
+        fact = f"run on another root filesystem than the bug report's (VJ {line})"
+        out.append(Foreign(f"another root filesystem (VJ {line})", fact, line))
     if kernel := other_kernel(br, vj):
         theirs, ours = (lit(clip(sanitize(release, fact=True), RELEASE_LIMIT)) for release in kernel[1:])
         words = f"another boot or machine (VJ {kernel[0]}: kernel {theirs}, not {ours})"
@@ -2997,8 +3004,8 @@ def install_foreign(br: BugReport, vj: VerifyLog, ij: InstallLog, cpu: str, *, f
     root, whose = install_root(br, vj, foreign_verify=foreign_verify)
     if root and ij.root_uuid and ij.root_uuid != root:
         line = ij.events["ROOT_UUID_OK"][0]
-        fact = f"run on another root file system than {whose} (IJ {line})"
-        out.append(Foreign(f"another root file system (IJ {line})", fact, line))
+        fact = f"run on another root filesystem than {whose} (IJ {line})"
+        out.append(Foreign(f"another root filesystem (IJ {line})", fact, line))
     return out
 
 
@@ -3893,7 +3900,7 @@ def verify_action(m: Model) -> Action | None:
     stop = m.vj.stopped
     cmds = comment(f"ry-verify stopped (VJ {stop.no}): {clip(quote(stop.text), QUOTE_CLIP)}") if stop else []
     if m.vj.unlogged:
-        cmds += comment("ry-verify logs nothing after a failed write, as on a full disk: make room for its log first")
+        cmds += comment("after a failed write, as on a full disk, ry-verify logs only its footer: make room for it")
     cmds += tip_comments(m.vj, stop)
     if lapses := m.vj.lapses:
         lines = ranges([i.no for i in lapses], COMMENT_RUNS)
@@ -4354,6 +4361,12 @@ def plan_actions(m: Model) -> list[Action]:
     return acts
 
 
+def use_records(found: dict[str, Finding], vj: VerifyLog) -> None:
+    """Let ry-verify's records lower the findings that they answer, then cite them."""
+    apply_mitigations(found, vj)
+    cite_records(found, vj)
+
+
 def analyze(br: BugReport, vj: VerifyLog, ij: InstallLog | None) -> Model:
     """Run every analysis step and return the report's model; ij is the ry-install log, if any.
 
@@ -4383,9 +4396,10 @@ def analyze(br: BugReport, vj: VerifyLog, ij: InstallLog | None) -> Model:
     clocks = boot_clocks(br, start)
     verify_at = place_run(br, clocks, (vj.started, vj.finished))
     foreign = foreign_log(br, vj, facts.get("cpu", ""), verify_at, cmdline[1])
-    if not foreign:  # another system's records, or another boot's, say nothing of this one
-        apply_mitigations(found, vj)
-        cite_records(found, vj)
+    # another system's or boot's records say nothing of this one, nor does their root where this one's is redacted
+    STATE.root_uuid = root_uuid(br) or ("" if foreign else vj.root_uuid)
+    if not foreign:
+        use_records(found, vj)
     findings = [f for f in found.values() if f.severity in FINDING_LEVELS]
     findings += [pairing_finding(vj, foreign)] if foreign else verify_findings(vj)
     if not foreign:  # a foreign log's rerun answers these too
@@ -6439,6 +6453,8 @@ def verdict(m: Model) -> tuple[str, str]:
         new = sum(1 for k, v in changes(m).items() if v == "new" and k in acting)
         since = f" Since {compare_day(m)}: {new:,} new, {len(resolved(m)):,} resolved."
     runs = f"{verify_run_text(m)}.{verify_target(m)}{install_text(m)}"
+    if "journal-previous" in m.br.sections and lacks_boot(m.br, "previous"):  # as on a first boot: no bar to Healthy
+        lost += "The bug report holds no log of the previous boot. "
     return head, lost + (f"{findings}. " if findings else "") + f"{runs}{since}"
 
 
@@ -7300,7 +7316,8 @@ METHOD = (
     (
         "A ry-verify or ry-install time is read on each clock that can have given it: the one at the capture, each one "
         "that shows in the journal before that clock's last step, up to its own step, and the previous boot's, where "
-        "its last journal entry is stamped after the kernel start. It is read in the UTC offset that the bug report's "
+        "its last journal entry is stamped after the kernel start, or up to the last one before that clock was set "
+        "back. It is read in the UTC offset that the bug report's "
         "date line states, and as logged too where the two lie up to an hour apart, as after a daylight saving change, "
         "unless inxi's uptime bears the kernel start out. The run is placed before or in the boot, and timed, only "
         "where its readings agree, those of its start with those of its end too; one whose end is stamped before its "
@@ -7385,6 +7402,9 @@ def run_event(
     """Return a run's timeline row with its sort key: its wall-clock span, and its time in the boot where known."""
     first, last = wall_stamps(m.br, run[0])[-1], wall_stamps(m.br, run[1])[-1] if run[1] else None
     span, since, (group, at) = clock_span(first, last or first), "—", placed.key
+    # as logged, and in another UTC offset than ry-verify's, whose offset the rows are sorted by
+    if first == run[0].replace(tzinfo=None) and m.vj.started and run[0].utcoffset() != m.vj.started.utcoffset():
+        span += f" {run[0]:%z}"
     if placed.start is None and group == 1:  # one that counts as the boot's follows its milestones
         at = max([at, *(t for name, t in m.milestones.items() if name in BOOT_MARKS)])
     elif timed and placed.start is not None and placed.start >= 0:
@@ -8486,7 +8506,7 @@ def pairing_checks(m: Model) -> list[list[str]]:
     if root_uuid(m.br) and m.vj.root_uuid:
         line = other_root(m.br, m.vj)
         result = "match" if line is None else f"differs: VJ {line}"
-        out.append(["ry-verify's root file system is the bug report's (root UUID)", result])
+        out.append(["ry-verify's root filesystem is the bug report's (root UUID)", result])
     out += kernel_check(m.br, m.vj)
     checked, differing = m.cmdline
     if checked:
@@ -8547,7 +8567,7 @@ def install_checks(m: Model) -> list[list[str]]:
     root, whose = install_root(m.br, m.vj, foreign_verify=bool(m.foreign))
     if root and ij.root_uuid:
         result = "match" if ij.root_uuid == root else f"differs: IJ {ij.events['ROOT_UUID_OK'][0]}"
-        out.append([f"ry-install's root file system is {whose} (root UUID)", result])
+        out.append([f"ry-install's root filesystem is {whose} (root UUID)", result])
     pairs = [k for k in ("version", "profile") if ij.header.get(k) is not None and m.vj.header.get(k) is not None]
     if pairs and not (m.foreign or m.install_foreign):  # a foreign log pairs with nothing: analyze()
         stated_pair = ", ".join(lit(m.vj.meta(k)) for k in pairs)
@@ -8996,6 +9016,10 @@ def build(args: argparse.Namespace, font_dir: Path) -> Path:
     out = output_path(args, m)
     target = summary_path(args, out)
     write_outputs(m, out, target, log)
+    if args.brief:  # it leaves out the table that shows them
+        for name, result in cross_checks(m):
+            if result.startswith("differs"):
+                say(plain(f"cross-check: {name}: {result}"))
     return out
 
 
