@@ -1,12 +1,12 @@
 # gtr9-postboot-log-analysis
 
-**Version 7.43.0** · [Changelog](CHANGELOG.md) · [Post-boot log analysis guide (PDF)](README.pdf)
+**Version 7.44.0** · [Changelog](CHANGELOG.md) · [Post-boot log analysis guide (PDF)](README.pdf)
 
 gtr9-postboot-log-analysis builds a post-boot PDF report for a Beelink GTR9 Pro running CachyOS. `build_report.py` reads `cachyos-bugreport.log`, a [ry-verify](https://github.com/ryanmusante/ry-verify) JSONL log and an optional [ry-install](https://github.com/ryanmusante/ry-install) JSONL log. The script contains rules only and computes every result from these logs.
 
 The report opens with the findings, their evidence and the actions. Then come system health, boot timing, dmesg, the journal, the ry-verify results and, with a ry-install log, the ry-install results.
 
-**Inside the PDF.** Use the diagram in section 1 to see which logs belong in one report. Section 7 covers earlier findings that a new run cannot judge, and section 8.6 covers clock changes in the boot timeline. Section 9 covers what the report masks. The guide is a PDF/X-4 file for print, so page numbers and bookmarks take the place of links.
+**Inside the PDF.** Use the diagram in section 1 to see which logs belong in one report. Section 7 covers earlier findings that a new run cannot judge. Section 8.4 lists the findings the rules can make, and section 8.6 covers clock changes in the boot timeline. Section 9 covers what the report masks. The guide is a PDF/X-4 file for print, so page numbers and bookmarks take the place of links.
 
 ## Quick Start
 
@@ -35,6 +35,8 @@ sudo cachyos-bugreport.sh
 
 **Early stops.** If the builder writes no PDF, check the error message. See [Exit Codes](#exit-codes).
 
+**Other languages.** If the system's language is not English, run `sudo env LC_ALL=C.UTF-8 cachyos-bugreport.sh` instead, so that the builder can read the dates.
+
 **Log paths.** `cachyos-bugreport.sh` writes `cachyos-bugreport.log` to the current directory. Both ry-verify and ry-install log to `~/ry-install/logs/YYYY-MM-DD/`.
 
 **Installation log.** `install-2*.jsonl` matches the logs of full installs and leaves out the `install-file-*.jsonl` logs of single-file redeploys. `--install` takes both kinds.
@@ -50,9 +52,9 @@ sudo cachyos-bugreport.sh
 | Libraries | At least ReportLab 5.0, matplotlib 3.11, svglib 2.2 and Pillow 12. Tested up to ReportLab 5.2, matplotlib 3.11, svglib 2.6 and Pillow 13. |
 | Fonts | The nine IBM Plex TTF files named at the top of the script. Install `ttf-ibm-plex` on CachyOS and Arch or `fonts-ibm-plex` on Debian. |
 | Bug report | Tested with `cachyos-settings` 1:1.4.1-1, 1:1.4.9-1 and 1:1.5.0-1. The tests also cover the layout and redactions of 1.4.2 to 1.4.8. |
-| ry-verify log | Tested with ry-verify 7.265.0 to 7.313.0. |
-| ry-install log | Tested with ry-install 7.304.0 to 7.313.0. |
-| Action commands | Report section 3 uses fish, `sudo`, `systemctl`, `journalctl` and `coredumpctl`. The Wi-Fi P2P task also needs `nmcli` and the failing-drive task `smartctl`. The JACK server task and the command for a missing package use `pacman`. |
+| ry-verify log | Tested with ry-verify 7.265.0 to 7.314.0. |
+| ry-install log | Tested with ry-install 7.304.0 to 7.314.0. |
+| Action commands | Report section 3 uses fish, `sudo`, `systemctl`, `journalctl` and `coredumpctl`. The Wi-Fi P2P task also needs `nmcli`, the two SMART tasks `smartctl` and the task for a CPU frequency limit `cpupower`. The JACK server task and the commands for missing packages use `pacman`. |
 | Verify | The packages `poppler`, `ruff` and `ty`, for the commands under [Verify](#verify) only. |
 
 **Tested versions.** The [cross-checks](#cross-checks) flag a ry-verify or ry-install log outside its range. A bug report states no `cachyos-settings` version, so the builder checks only its seven [sections](#parsing). Section 2 of the [guide](README.pdf) lists the tested library, ruff and ty versions.
@@ -78,14 +80,14 @@ Only the PDF's path, `--help` and `--version` go to stdout. Messages, the `--che
 
 The run exits `2` if you omit `--bugreport` or `--verify`, or if you combine `--check` with `--out`, `--brief`, `--json`, `--compare` or `--no-attach`.
 
-**Output paths.** `--out` and `--json` must name different files. Neither may name an input or anything that is not a regular file, such as a directory or a symbolic link. `--out` must not name the `--compare` summary either. A conflict exits `2`, or `1` when the default PDF name causes it.
+**Output paths.** `--out` and `--json` must name different files. Neither may name an input, the `--compare` summary or anything that is not a regular file, such as a directory or a symbolic link. A conflict exits `2`, or `1` when the default PDF name causes it.
 
 ## Exit Codes
 
 | Code | Meaning |
 |---|---|
 | `0` | Success, including runs with [cross-checks](#cross-checks) that differ. `--check` succeeds once it has parsed the inputs. |
-| `1` | The build or check failed. Help or version output lost to a closed, full or broken stdout. See [Diagnose Exit 1](#diagnose-exit-1). |
+| `1` | The build or the check failed. Help or version output lost to a closed, full or broken stdout. See [Diagnose Exit 1](#diagnose-exit-1). |
 | `2` | Invalid arguments, a conflicting output path or an invalid `SOURCE_DATE_EPOCH`. See [Usage](#usage) and [Environment Overrides](#environment-overrides). |
 | `3` | The preflight failed. A Python module is missing or does not load, or a font file or an input is missing or unreadable. An input that is not a regular file or a font that is not TrueType also exits `3`. |
 | `130` | Ctrl-C, `SIGTERM` or `SIGHUP` ended the run. Nothing is written unless the message names a file already replaced. |
@@ -94,8 +96,8 @@ See section 4 of the [guide](README.pdf) for import checks and ignored signals.
 
 ### Diagnose Exit 1
 
-- **Inputs.** An input has the wrong format or is a log of the wrong mode, or the `--compare` file is not a JSON summary. The logs can also name too many home directories. See [Privacy and Reliability](#privacy-and-reliability).
-- **Outputs.** An output cannot be written, the temporary directory for the charts (`$TMPDIR`, else `/tmp`) is full, or the current directory no longer exists. The message names the file or directory that could not be written. If the JSON summary cannot be written after the PDF has replaced its target, the message also names the PDF.
+- **Inputs.** An input has the wrong format, is a log of the wrong mode or holds the logs of several runs, or the `--compare` file is not a JSON summary. The logs can also name too many home directories. See [Privacy and Reliability](#privacy-and-reliability).
+- **Outputs.** An output cannot be written, the temporary directory for the charts (`$TMPDIR`, else `/tmp`) is full, or the current directory no longer exists. The message names the file or directory that could not be written. If the JSON summary cannot replace its target, the builder puts the earlier PDF back or, if there was none, removes the new one. Where it cannot, as on a filesystem without hard links, the message also names the new PDF.
 - **Build.** The layout does not settle, a page reference stays unresolved or svglib cannot convert a figure completely.
 
 ## Environment Overrides
@@ -113,12 +115,12 @@ The report has a cover, a contents page, eight sections (nine with a ry-install 
 
 | Part | Content |
 |---|---|
-| Cover | The verdict, the counts, the health tiles, the uptime strip and the action checklist. |
+| Cover | The verdict, the counts, the health tiles, the uptime strip and the action checklist. After a boot-critical ry-install failure or a ry-install log without a result, a `DO NOT REBOOT` banner stands above the verdict, unless the captured boot followed that run. |
 | Contents | Sections and figures with their pages, a reading guide and the severity levels. |
 | 1 Summary | Key facts and the register of findings that call for action. |
 | 2 Findings | A card for each bug-report finding that calls for action, then the watch items and settings. A watch item is a limit, a link state or another sign to watch. A setting is a configuration choice the logs show. Neither is a finding. |
 | 3 Actions | Each action with its fish commands, if any, one command per line. |
-| 4 System health | The ry-verify and ry-install results, the hardware checks and the CPU scheduler with result, detail and source. The lines each of the nine error classes, such as storage errors, GPU hangs and out-of-memory kills, matched in dmesg and in each journal boot. |
+| 4 System health | The ry-verify and ry-install results, the booted entry, how the previous boot ended, the hardware checks and the CPU scheduler, each with result, detail and source. How many lines each of the nine error classes, such as storage errors, GPU hangs and out-of-memory kills, matched in dmesg and in each journal boot. |
 | 5 Boot | The boot chart and boot activity by subsystem. A timeline of the milestones (initrd start, init start, root mount, root switch and Wi-Fi association), the tool runs and the bug-report capture, with the time between them. The longest pauses in dmesg during the boot. |
 | 6 dmesg | Each subsystem's lines per boot phase, its lines with [failure keywords](#counting) and the rules they match. The chart and messages after the boot, the sources of failure-keyword lines and repeated warnings. |
 | 7 Journal | An overview per boot, the timeline, entries by process, repeated warnings, messages new in the current boot and the unit failures systemd logged. |
@@ -127,17 +129,19 @@ The report has a cover, a contents page, eight sections (nine with a ry-install 
 | Appendix A | The `INFO` findings, each with its meaning. |
 | Appendix B | The inputs with their full SHA256, the cross-checks and the method, including where each finding's advice comes from. |
 
-**Verdict.** It reads `Healthy` only if there is no `HIGH` or `MED` finding and the builder could read every captured line of dmesg and the journal. It covers only what the capture holds. Once dmesg has lost its first lines, hardware errors and abnormal resets go unchecked, and the verdict stays the same. A missing log of the previous boot, as on a first boot, does not rule it out. The summary below the verdict says what is missing and counts the lines not read.
+**Verdict.** With a `HIGH` or `MED` finding, it reads `Attention` and counts them. Otherwise it reads `Healthy`, but only if the builder could read every captured line of dmesg and the journal and nothing it needs is missing. If not, it speaks only of the lines read. The builder needs the inxi data, dmesg, the current boot's journal, the package list and the SMART health of each drive. One drive's health says nothing about another's. USB drives and memory cards are exempt, because they may state none. With `--compare`, a drive that inxi no longer lists counts as missing too. Beside a `DO NOT REBOOT` banner, the verdict never reads `Healthy`.
+
+`LOW` findings do not rule out `Healthy`, and the verdict gives their number. Two gaps do not rule it out either: a missing log of the previous boot, as on a first boot, and a dmesg that has lost its first lines, which leaves hardware errors and abnormal resets unchecked. The summary below the verdict names what is missing and counts the lines not read.
 
 **Counts.** The cover counts the findings by severity, the watch items, the dmesg lines and the journal entries. It also counts ry-verify's `FAIL`, `WARN` and `GEN_FAIL` results and ry-install's `FAIL`, `WARN` and `DEFER` rows. A dash marks a log of which no line could be read.
 
 **Health tiles.** They show the error classes, the time to root mount, unit failures, GPU memory and temperatures.
 
-**Uptime strip.** It marks the boot phases, the first line of each bug-report finding that calls for action, the ry-verify run and the bug-report capture. Its caption names the findings it leaves out because their first line may have no time since the kernel start.
+**Uptime strip.** It marks the boot phases, the first line of each bug-report finding that calls for action, the ry-verify run and the bug-report capture. Its caption names the findings it leaves out because they have no certain time since the kernel start, such as a failing drive.
 
 **Action checklist.** Each action names the findings it answers and its completion test. The commands are in report section 3. A long checklist runs onto the next page.
 
-**Every page.** The footer names the generator, the capture date and the first eight hex digits of each input's SHA256. Without a capture date, it gives the ry-verify run's date and labels it as such. After the cover, the header names the machine, the `HIGH`, `MED` and `LOW` counts and the section.
+**Every page.** The footer names the generator, the capture date, the first eight hex digits of each input's SHA256 and the [report ID](#json-summary). Without a capture date, it gives the ry-verify run's date and labels it as such. After the cover, the header names the machine, the `HIGH`, `MED` and `LOW` counts and the section.
 
 See section 6 of the [guide](README.pdf) for the conditions of a `Healthy` verdict, grayscale printing and the PDF's properties.
 
@@ -146,40 +150,48 @@ See section 6 of the [guide](README.pdf) for the conditions of a `Healthy` verdi
 `--json PATH` writes the run as ASCII JSON, schema 1:
 
 - `schema`, `generator`, `day`, `captured` — The schema, the generator and the day and time of the capture.
+- `report_id` — The report ID, 12 hex digits. The PDF states it in the footer of every page and among its keywords, which `pdfinfo` prints.
 - `machine`, `kernel` — The system and its kernel.
 - `inputs` — Each input's filename, bytes and SHA256.
-- `ry_verify` — Version, profile, mode, the result in the report's words, the exit as text, `exit_code` as a number or null and the totals.
+- `ry_verify` — Version, profile, mode, the result in the report's words, the exit as text, `exit_code` as a number or null and the totals. `run` holds the kernel, the script's SHA256, the root device and the booted entry, as far as the run could read them. It is empty for a log from before 7.314.0.
 - `ry_install` — Null without a ry-install log. Otherwise the same fields, with the run summary's rows per result instead of totals. `started` is the time the run began, as its log states it, else null. `file` is the path an `--install-file` run redeploys, a home directory as `~`, else null.
-- `findings` — ID, rule key, severity, title, first line and the number of evidence lines from dmesg, inxi, each journal boot, ry-verify and ry-install. A ry-verify finding also lists in `checks` what its records check.
+- `findings` — ID, rule key, severity, title, first line and the number of evidence lines from dmesg, inxi, each journal boot, ry-verify and ry-install. `checks` lists what the records of a ry-verify finding check or, for a failing drive, the drive's model.
+- `drives` — The device, model and SMART health of each drive inxi lists. The health is null where inxi states neither `PASSED` nor `FAILED`.
 - `watch` — The watch items and settings.
 - `actions` — IDs, titles, the findings each answers and the completion tests.
+- `report` — The bytes and the SHA256 of the PDF built with the summary.
 
-**Finding keys.** A bug-report finding has the key of its rule. The findings from the ry-verify and ry-install logs have these keys:
+**Matching files.** A PDF and a JSON summary that state the same report ID hold the same results. The ID is a digest of all other fields except `report`. It changes with the inputs, their filenames and the version, but not with `--brief`, `--no-attach` or `--compare`. To tell whether both files come from the same build, compare the output of `sha256sum` for the PDF with `report`.
+
+**Finding keys.** A bug-report finding has the key of its rule. Section 8.4 of the [guide](README.pdf) lists these keys. The findings from the ry-verify and ry-install logs have keys of their own:
 
 - `verify-FAIL-static-PACKAGES` — The `FAIL` records of one ry-verify section, as an example. The key names their status, phase and section.
 - `verify-pairing` — The ry-verify log comes from another machine, installation or boot.
 - `verify-unfinished` — A [paired](#pairing) ry-verify run did not finish.
-- `verify-unlogged` — A paired ry-verify log lacks records its run counted.
+- `verify-unlogged` — A paired ry-verify log lacks records its run counted, or holds no result of a phase.
 - `install-FAIL-services-enable-units` — One row of the run summary, as an example. The key names its result and check.
 - `install-FAIL-records`, `install-WARN-records` — The `FAIL` or `WARN` records of a log without a [whole run summary](#parsing).
 - `install-pairing` — The ry-install log comes from another system.
 - `install-pair` — The ry-install log differs from a paired ry-verify log in version or profile, or the install ended after ry-verify started.
 - `install-unfinished` — The ry-install run did not finish.
+- `install-conflict` — The exit code or the rows of a ry-install run contradict the verdict of its run summary.
 - `install-boot-critical` — The ry-install run exited `4`, logged the verdict `FAIL-BOOT-CRITICAL` or logged `DO NOT REBOOT`.
 
 ### Comparing Runs
 
 `--compare PATH` reads the JSON summary of an earlier run and matches findings by `key`.
 
-- The register gains a Change column: new, worse, better or same. A finding that was `INFO` counts as new.
+- The register gains a Change column: new, worse, better or same. Worse and better mean another severity. A finding that was `INFO` counts as new.
 - A line under the register names the first eight findings resolved since, which are gone or lowered to `INFO`. It cuts each title to 70 characters and counts the rest.
 - The verdict counts the new and the resolved findings.
 - The report names a summary from another machine as such, if inxi names the machine in both runs.
 
-**Not compared.** An earlier finding that this run cannot judge counts as not compared, never as resolved. The new summary leaves it out, so keep comparing with the older one until a run can judge it. If `--json` names the `--compare` file, the new summary replaces the older one. The usual causes are:
+**Not compared.** An earlier finding that this run cannot judge counts as not compared, never as resolved. The new summary leaves it out, so keep comparing with the older summary until a run can judge it. The builder refuses to overwrite the older summary. The usual causes are:
 
-- A log is missing, comes from another system or boot, stopped early or lacks records.
+- A log is missing, comes from another system or boot, stopped early, lacks records or contradicts its own verdict.
+- inxi states no SMART health for the drive that failed or no longer lists a drive of its model.
 - ry-verify skipped a check or could not make it, for example after its sudo cache lapsed or without a connected Bluetooth headset.
+- The ry-verify log holds no record of the finding's section.
 - The ry-install run summary marks the step `SKIP`.
 - This run's ry-install log is older than the earlier run's.
 - This run redeployed a single file, and the earlier one was a full install or redeployed another file.
@@ -192,24 +204,28 @@ Section 8 of the [guide](README.pdf) explains each step with its exceptions and 
 
 ### Parsing
 
-**Bug report.** The log has seven sections: the header, inxi's hardware data, the scheduler data, dmesg, the current boot's journal, the previous boot's journal and the package list. The builder splits it at the separator lines `cachyos-bugreport.sh` writes and numbers its lines as `rg -n` does. It reads the capture time from the `date` line in the C locale or any English locale glibc ships. In another language, the cover and the JSON summary give the line as written.
+**Bug report.** The log has seven sections: the header, inxi's hardware data, the scheduler data, dmesg, the current boot's journal, the previous boot's journal and the package list. The builder splits it at the separator lines `cachyos-bugreport.sh` writes and numbers its lines as `rg -n` does. It reads the capture time from the `date` line in the C locale or any English locale.
 
-**Journal dates.** Journal entries carry no year. Each takes the latest year that puts it at most a day after the capture and at most half a year after the entry below it. Without a readable capture time, the newest entry takes the year that puts it within half a year of the ry-verify start. Without either, the report prints the journal's dates without a year.
+**Journal dates.** Journal entries carry no year. The builder works back from the capture time and gives each entry the latest year that fits. Without a readable capture time, it goes by the ry-verify start. Without either, the report prints the journal's dates without a year.
 
-**Unread lines.** The [cross-checks](#cross-checks) count lines the builder cannot read, such as a journal line with another locale's month names or a dmesg line with a redacted timestamp. The report also names them beside the totals and statements they affect, except in the cover's counts. The rules still read the text of a dmesg line with a redacted timestamp, but the line has no time.
+**Unread lines.** The [cross-checks](#cross-checks) count lines the builder cannot read, such as a journal line with another locale's month names or a dmesg line with a redacted timestamp. The report also names them beside the totals and statements they affect, except in the cover's counts.
 
-**ry-verify log.** The builder reads the header, footer, phases, sections and every `OK`, `INFO`, `WARN`, `FAIL` and `ERR` record. An `ERR` that ry-verify counts is a `FAIL`, and a generator failure is a `GEN_FAIL`. The hardware-mismatch warning makes no finding.
+**JSONL logs.** Each file holds the log of one run. The builder refuses a file that joins several runs, has a header without a version or repeats a key within a record. If a footer lacks the counts, the builder counts the records itself.
 
-**ry-install log.** The builder also reads the section markers, the progress steps and the run summary. A whole run summary has `PHASE_RESULT` rows and a closing `MATRIX_RENDERED` record. Without one, as after every `--install-file` run, the `FAIL` and `WARN` counts come from the footer.
+**ry-verify log.** An `ERR` record that ry-verify counts is a `FAIL`, and a generator failure is a `GEN_FAIL`. The hardware-mismatch warning makes no finding.
 
-**Run results.** The report gives each run one result. For a finished ry-install run with a run summary, it is the summary's verdict.
+**ry-install log.** A whole run summary has `PHASE_RESULT` rows and a closing `MATRIX_RENDERED` record. Without one, as after every `--install-file` run, the `FAIL` and `WARN` counts come from the footer.
+
+**Run identity.** From 7.314.0 on, ry-verify and ry-install log the boot ID, the kernel, the script's SHA256, the root device and the booted entry. The report names the booted entry and compares the two boot IDs. They differ if a reboot came between the runs.
+
+**Run results.** The report gives each run one result. For a finished ry-install run with a run summary, it is the summary's verdict, unless the exit code or a `FAIL` row is worse.
 
 | Result | Meaning |
 |---|---|
 | `PASS` | The run finished without a failure or a warning. |
 | `PASS-WITH-WARNINGS` | The run finished without a failure but with warnings. |
 | `FAIL` | The run counted a `FAIL` or `GEN_FAIL`, or it ended with a failing exit the counts do not explain. |
-| `FAIL-BOOT-CRITICAL` | ry-install exited `4`. |
+| `FAIL-BOOT-CRITICAL` | ry-install exited `4`, whatever else its log says, or its run summary gives this verdict. |
 | `PREFLIGHT` | The run exited `3`. |
 | `interrupted` | A signal ended the run. |
 | `unknown` | The log has no footer or no exit code, so it does not state how the run ended. |
@@ -220,14 +236,14 @@ The pairing checks tell whether each JSONL log belongs to the bug report and whe
 
 | Log | Check |
 |---|---|
-| ry-verify log | Compare its CPU vendor with inxi's. Compare its root filesystem, kernel release and kernel command line tokens with the bug report's. Compare its start with the estimated [kernel start](#boot-timeline) or, without an estimate, with the previous boot's last journal entry. |
+| ry-verify log | Compare its CPU vendor with inxi's. Compare its root filesystem, kernel release and kernel command line with the bug report's. On the command line, compare each managed option with its value and, from ry-verify 7.313.0 on, whether another value of the option follows. Compare its start with the estimated [kernel start](#boot-timeline) or, without an estimate, with the previous boot's last journal entry. |
 | ry-install log | Compare its CPU vendor with inxi's, its root filesystem with the bug report's and its end with the kernel start. Compare its version and profile with a paired ry-verify log's and its end with that run's start. |
 
 **ry-verify log.** If none of its checks differs, the log describes the captured boot and is paired. If one differs, the log comes from another machine, installation or boot. Its records then make no findings, lower none and are not cited. One `LOW` finding names the first difference. Its action reruns ry-verify alone. If you have rebooted, capture the bug report again first.
 
-**Later run.** A ry-verify log does not name its boot. If the run is stamped more than 5 minutes after the capture, it can belong to a later boot. The check of its start then stays open, and the log still counts as paired.
+**Later run.** The bug report states no boot ID to compare with the one in a ry-verify log. If the run is stamped more than 5 minutes after the capture, it can belong to a later boot. The check of its start then stays open, and the log still counts as paired.
 
-**ry-verify findings.** In a paired log, the records of each section make one finding per status, `MED` for `FAIL` or `GEN_FAIL` and `LOW` for `WARN`. An `interrupted` or `unknown` result adds a `LOW` finding, because the log says nothing of the checks past its last record. After a failed write, as on a full disk, ry-verify keeps counting but logs only its footer, if there is room. Missing `FAIL` or `GEN_FAIL` records then add a `MED` finding, and missing `WARN` records alone a `LOW` one. A complete rerun answers both.
+**ry-verify findings.** In a paired log, the records of each section make one finding per status, `MED` for `FAIL` or `GEN_FAIL` and `LOW` for `WARN`. An `interrupted` or `unknown` result adds a `LOW` finding, because the log says nothing of the checks past its last record. Missing records that the run counted, as after a full disk, add one more, `MED` if a `FAIL` or `GEN_FAIL` is among them and `LOW` otherwise. A finished run whose log holds no result of a phase also adds a `LOW` finding. A complete rerun answers each of these findings.
 
 **ry-install log.** It describes the captured system when its CPU vendor matches inxi's and its root filesystem matches the bug report's. If the bug report names no root filesystem, a paired ry-verify log's stands in for it. When one differs, a single `LOW` finding replaces all others the log would make. Its action lists this system's ry-install logs.
 
@@ -241,8 +257,9 @@ The pairing checks tell whether each JSONL log belongs to the bug report and whe
 | `WARN` row | `LOW`, with the row's check and evidence. The row of a restart or a regulatory domain that the next boot makes up for is rated like a `DEFER` row. |
 | `DEFER` row, for a change that takes effect at the next boot | `INFO` if the captured boot started after the install ended, because that boot applied the change. Otherwise `LOW`. See [Boot Timeline](#boot-timeline). |
 | No whole run summary | One finding per status ry-install counted, `MED` for `FAIL` and `LOW` for `WARN`. A failing exit makes the `FAIL` finding even if the run counted no `FAIL`. |
-| Exit `4`, the verdict `FAIL-BOOT-CRITICAL` or a `DO NOT REBOOT` record | `HIGH`, even if the run was interrupted. |
+| Exit `4`, the verdict `FAIL-BOOT-CRITICAL` or a `DO NOT REBOOT` record | `HIGH`, even if the run was interrupted or its run summary passes. |
 | `interrupted` or `unknown` result | `LOW`. |
+| A verdict that the exit code or the rows contradict | `LOW`, or `MED` if no `FAIL` row shows the failure. |
 
 These findings get no cards. The register links a row's finding to its row in report section 9.1, record counts to section 9.2 and the others to section 9.
 
@@ -250,7 +267,7 @@ These findings get no cards. The register links a row's finding to its row in re
 
 Each rule names a message class: where it appears, the patterns that recognize it, its severity, what it means and what to do. The first matching rule claims a line. A systemd unit result of `oom-kill` also counts as an out-of-memory kill.
 
-- **Redacted words.** Run with `sudo`, `cachyos-bugreport.sh` redacts the login and the host name wherever they stand as words. From `cachyos-settings` 1.4.2 on, it keeps the host name `cachyos`. From 1.4.5 on, it also redacts Wi-Fi network names. The builder puts the login back before it matches a line. A redacted host or network name can still keep a rule from matching. Quotes keep the placeholder.
+- **Redacted words.** Run with `sudo`, `cachyos-bugreport.sh` redacts the login and the host name wherever they stand as words and, from `cachyos-settings` 1.4.5 on, Wi-Fi network names. The builder puts the login back before it matches a line. A redacted host or network name can still keep a rule from matching.
 - **Call traces.** A kernel call trace within 50 lines below the line that heads it, such as an OOM report or a hung task, is a `NOTE` and makes no finding. Any other trace makes a `LOW` finding.
 - **Related lines.** A rule with context patterns also claims the other lines of the same event, within three lines after a line it claims and from the same source.
 - **Mitigation.** A ry-verify `OK` record that shows a finding's mitigation lowers it to `INFO` and is cited, unless a `FAIL`, `GEN_FAIL` or `WARN` record contradicts it.
@@ -282,23 +299,19 @@ critical temperature · hardware protection
 
 **Boot phases.** The kernel phase runs until init starts and the initrd phase until the switch to the root filesystem. Userspace runs until the boot's burst of dmesg lines ends. A phase that dmesg does not bound is left out.
 
-**Burst.** The burst ends at the first pause of at least 30 seconds after the last milestone, in a window of 600 seconds. Without such a pause, it is cut at the window's last line, and the report marks the userspace time with ≥ as a lower bound.
+**Burst.** The burst ends at the first pause of at least 30 seconds after the last milestone, in a window of 600 seconds. Without such a pause, the report marks the userspace time with ≥ as a lower bound.
 
 **Lost boot.** A ring buffer whose first line comes more than a second after the kernel start has lost the boot. The report then leaves out the boot charts, phases, milestones, pauses and lines after the boot. Report section 5 says where dmesg starts.
 
-**Hardware errors and resets.** Hardware errors count as not checked once dmesg has lost its first line, even within the first second, unless dmesg still shows one. Abnormal resets count as not checked where dmesg does not say how the previous boot ended, as in a virtual machine or before Linux 6.16.
+**Hardware errors and resets.** Hardware errors count as not checked once dmesg has lost its first line, unless dmesg still shows one. Abnormal resets count as not checked where dmesg does not say how the previous boot ended, as in a virtual machine or before Linux 6.16.
 
-**Kernel start.** The builder estimates the kernel start from the kernel messages that dmesg and the current journal each hold once. The report gives the estimate with its uncertainty (±). Messages after the first suspend or hibernation entry or before the journal's last clock step do not count. The builder discards an estimate that inxi's uptime contradicts.
+**Kernel start.** The builder estimates the kernel start from the kernel messages that dmesg and the current journal each hold once. The report gives the estimate with its uncertainty (±). There is none if inxi's uptime contradicts it or if dmesg may have lost a sleep that stopped its clock.
 
-**Clock steps.** An NTP correction or a daylight saving change can step the journal's clock. Entries above the first one known to follow the last step have no time since the kernel start. The uptime strip leaves out a finding whose first line may be one of them.
+**Clock steps.** An NTP correction or a daylight saving change can step the journal's clock. Entries above the first one known to follow the last step have no time since the kernel start.
 
-**Tool runs.** The timeline, the uptime strip, the boot chart, the pairing checks and the `DEFER` rows share one assessment of each run. The report places a run before or in the boot and gives it a time only where every clock that could have stamped it agrees. A ry-install run stamped after the capture, or a ry-verify run stamped more than 5 minutes after it, can lie in a later boot and gets no time. A ry-verify run without a time appears in the timeline table only.
+**Tool runs.** The report places a run before or in the boot and gives it a time only where every clock that could have stamped it agrees. A run stamped after the capture, for ry-verify more than 5 minutes after it, can lie in a later boot and gets no time.
 
-**Time zones.** `journalctl` prints the journal in the time zone of the capture. If a run was logged in another UTC offset, the timeline converts it to the one the bug report's `date` line states, such as `-03` or `UTC`. An abbreviation such as `EST` states none. A ry-install run then keeps its logged time and shows its offset if that is not ry-verify's.
-
-**Sleep.** dmesg's clock stops in deep sleep (S3) and in hibernation and runs on in suspend-to-idle (`s2idle`). The chart of dmesg after the boot marks each sleep that begins after the boot's burst. After one that stopped the clock, the uptime strip times a finding by the journal alone. If dmesg may have lost such a sleep, there is no kernel-start estimate. Report sections 5 and 6.1 then say that a sleep is possibly not counted.
-
-Section 8.6 of the [guide](README.pdf) explains the estimate and lists the signs of a clock step and the clocks that could have stamped a run.
+Section 8.6 of the [guide](README.pdf) explains the estimate, runs logged in another time zone and sleep, which can stop dmesg's clock. It lists the signs of a clock step and the clocks that could have stamped a run.
 
 ### Cross-Checks
 
@@ -307,7 +320,8 @@ Section 8.6 of the [guide](README.pdf) explains the estimate and lists the signs
 | Subject | Check |
 |---|---|
 | ry-verify log | Compare each phase total with its records, the combined totals with the footer and all records with a footer that counts them. For a finished run, also compare the exit code with the counts. |
-| ry-install log | Compare the run summary's rows with the counts its `MATRIX_RENDERED` record states. |
+| ry-install log | Compare the run summary's rows with the counts its `MATRIX_RENDERED` record states, and the run's exit code with the summary's verdict. |
+| Boot IDs | For logs from 7.314.0 on, check that the boot IDs of ry-install and ry-verify differ. The same ID means that no reboot came between the two runs. |
 | Versions | Compare the version of each log with its range in [Requirements](#requirements). |
 | Bug report | Find each of the seven sections once. A later block of a section, as in two joined reports, is named and not read. Count the dmesg and journal lines that the builder cannot read. |
 | Kernel clock | Compare the kernel starts that the messages in both dmesg and the journal give. Count the earlier messages a clock step left out. |
@@ -320,11 +334,13 @@ Section 8.6 of the [guide](README.pdf) explains the estimate and lists the signs
 
 **Actions.** Every `HIGH`, `MED` and `LOW` finding has an action. Report section 3 lists its commands, and an action without commands points at its finding's card. Complete journal lookups while still in the captured boot. With `journalctl`, `-b` selects the running boot and `-b -1` selects the previous boot. Rebooting changes both references, so the checklist places an action that calls for a reboot last. It places the backup of a failing drive first, because a rerun writes to the drive.
 
-**ry-verify rerun.** The action runs the script by the path in the log header or, if the report cannot print that path in full, by `~/src/ry-verify/ry-verify.fish`. `sudo -v` comes first if sudo stopped the run or its cache lapsed. Comments above the command show the record that stopped the run, the checks that a lapsed sudo cache skipped and up to six suggestions or notes from ry-verify.
+**ry-verify rerun.** The action runs the script by the path in the log header or, if the report cannot print that path in full, by `~/src/ry-verify/ry-verify.fish`. `sudo -v` comes first if sudo stopped the run or its cache lapsed. Comments above the command quote up to six suggestions or notes from ry-verify.
 
-**ry-install rerun.** After `sudo -v`, the action repeats the logged run, a full install or a single-file redeploy. If a single-file log says that only the full install enables a unit or adds a package, the action starts that unattended install instead. The rerun comes before any ry-verify run, so that ry-verify checks its result. If the rerun also calls for a reboot, it comes last and asks for ry-verify again. Comments above the command show up to six `FAIL` and `WARN` rows or, if the log lacks a whole run summary, up to six records, and count the rest. After a boot-critical failure, an interrupted run or a log without a result, reboot only once a rerun has succeeded. The run can have stopped while it rebuilt the boot images.
+**ry-install rerun.** After `sudo -v`, the action repeats the logged run, a full install or a single-file redeploy. A full install runs unattended, and a comment above its command says so. The rerun comes before any ry-verify run, so that ry-verify checks its result. If a single-file log names a unit that is not enabled or a package that is not installed, the action installs the package and enables the unit. It never suggests a full install for the log of a single file.
 
-**Changes a rerun skips.** A rerun can skip a restart that a full install missed and the post-hook of an unchanged file. A post-hook is the step, such as a restart, a reload or a boot rebuild, that ry-install runs after a single-file redeploy. For these changes, the action is a reboot or manual work, then a ry-verify run. From ry-install 7.311.0 on, a rerun in the same boot retries changes recorded in `~/ry-install/pending-apply`.
+**When a reboot has to wait.** After a boot-critical failure, an interrupted run or a log without a result, reboot only once a rerun has succeeded, because the run can have stopped while it rebuilt the boot images. A comment above the commands says so.
+
+**Changes a rerun skips.** A rerun can skip a restart that a full install missed and the post-hook of an unchanged file, the step that applies the file after a redeploy. For these changes, the action is a reboot or manual work, then a ry-verify run. From ry-install 7.311.0 on, a rerun in the same boot retries changes recorded in `~/ry-install/pending-apply`. From 7.314.0 on, a full install also keeps a failed restart there.
 
 Section 8.8 of the [guide](README.pdf) lists the journal lookups and each condition of a ry-install rerun with its action.
 
@@ -336,9 +352,9 @@ Section 8.8 of the [guide](README.pdf) lists the journal lookups and each condit
 
 ## Privacy and Reliability
 
-**Attachments.** The attached logs stay unmasked. Use `--no-attach` for a report that you share.
+**Attachments.** The attached logs stay unmasked. Use `--no-attach` for a report that you share. `pdfdetach -list` must then print `0 embedded files`.
 
-**Masking.** Quotes and the section names of the ry-verify and ry-install logs use placeholders such as `[root UUID]` and `[serial]`. Masked items include UUIDs, machine IDs in journal paths, USB4 domain IDs, USB serials and drive serials in `/dev/disk/by-id` names and UDisks2 paths. They also include MAC and IP addresses (IPv4 and IPv6), home directories, email addresses and NetworkManager connection names in keyfile paths, including Wi-Fi SSIDs.
+**Masking.** Quotes and the section names of the ry-verify and ry-install logs use placeholders such as `[root UUID]` and `[serial]`. Masked items include UUIDs, machine and boot IDs of 32 hex digits, USB4 domain IDs, USB serials and drive serials in `/dev/disk/by-id` names and UDisks2 paths. They also include MAC and IP addresses (IPv4 and IPv6), home directories, email addresses and NetworkManager connection names in keyfile paths, including Wi-Fi SSIDs.
 
 **Logins.** The builder takes the logins from the home paths in the two JSONL logs. Names at least three characters long containing a letter or underscore become `<user>` wherever they stand as words, but not inside a longer word such as `backup_alex`. This mirrors the login redaction in the bug report. A larger identifier containing the login keeps its own placeholder, such as `[email]`. The combined limit is 32 home directories. Exceeding it causes exit `1`.
 
@@ -346,15 +362,16 @@ Section 8.8 of the [guide](README.pdf) lists the journal lookups and each condit
 
 **Characters.** The builder removes ANSI escapes. Format characters, bytes that are not UTF-8 and control characters other than tab and line feed show as `U+FFFD`. So does text that IBM Plex Sans lacks, such as Chinese, Japanese or emoji. The JSON summary and the attachments keep that text.
 
-**Output files.** The builder writes the PDF and the JSON summary to temporary files beside their targets, then renames them into place. A replaced file keeps its mode, group and ACL if you belong to its group.
+**Output files.** The builder writes the PDF and the JSON summary to temporary files beside their targets, then renames both into place or neither. A replaced file keeps its mode, group and ACL if you belong to its group.
 
-**Reproducible builds.** The same inputs under the same filenames, with the same fonts, library versions, zlib build and `SOURCE_DATE_EPOCH`, give a byte-identical PDF and JSON summary. The directory and the output name do not matter.
+**Reproducible builds.** The same inputs under the same filenames, with the same options, fonts, library versions, zlib build and `SOURCE_DATE_EPOCH`, give a byte-identical PDF and JSON summary. The directory and the output name do not matter.
 
 ### Limits
 
 | What | Limit |
 |---|---|
-| Rule matching | The first 4,096 characters of each dmesg line, journal entry or inxi line. Boot milestones, facts and checks of the kernel command line keep the same limit. |
+| Rule matching | The first 4,096 characters of each dmesg line, journal entry or inxi line. Boot milestones and facts keep the same limit. The comparison of the kernel command line with ry-verify's rows reads the whole line. |
+| Captured messages | The bug report's journal sections hold priorities 4 (warning) to 1 (alert), and no emergency, notice or info entries. amdgpu reports power and thermal throttling as a metric only and logs no message, so no rule can find it. |
 | Quotes and facts | 400 characters. A tool's record quoted in a sentence, a finding's note or a command comment gets 160, but a hint or ry-install record that gives a command gets 400 in the comment. |
 | Cards | 8 quoted evidence lines. The Lines row lists 40 line ranges per log. |
 | Failure tables | 40 sections per tool and 20 rows per section. |
@@ -365,7 +382,7 @@ A last row, the Lines row or the chart's caption counts what is left out. Three 
 
 ## Adding Rules
 
-Add an entry to `RULES`: key, title, area, severity (`HIGH`, `MED`, `LOW`, `INFO`, `WATCH`, `SETTING` or `NOTE`), streams, patterns and explanation. Add an action if the finding needs one, but not to an `INFO` rule: report appendix A prints its explanation only. An empty explanation leaves its row out of the card. Optional fields:
+Add an entry to `RULES`: key, title, area, severity (`HIGH`, `MED`, `LOW`, `INFO`, `WATCH`, `SETTING` or `NOTE`), streams, patterns and explanation. The streams are `dmesg`, `journal`, `inxi` and `verify`, which holds the records of a paired ry-verify log. A `dmesg` rule also reads the kernel's entries in the journal. Add an action if the finding needs one, but not to an `INFO` rule: report appendix A prints its explanation only. An empty explanation leaves its row out of the card. Optional fields:
 
 - `window="shutdown"` — Limit the rule to the previous boot's shutdown window, within 15 seconds of its last entry.
 - `idents` — Limit the rule to certain processes.

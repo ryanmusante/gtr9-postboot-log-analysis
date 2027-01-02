@@ -9,12 +9,89 @@ release that was not published on its own has the date and link of the next
 one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 7.0.0 with 7.1.0.
 
+## [7.44.0] - 2027-01-02
+
+### Added
+
+- Show `DO NOT REBOOT` on the cover while a ry-install rerun must come first.
+- Add findings for a temperature limit that was reached (`thermal`, `HIGH`)
+  and a GPU page fault (`gpu-fault`, `MED`).
+- Add a finding for a ry-install log whose exit code or rows contradict the
+  verdict of its run summary (`install-conflict`).
+- Add `LOW` findings for a CPU without full protection (`cpu-vulnerable`), a
+  clock source other than the TSC (`clocksource`), a lowered frequency limit
+  (`cpu-ceiling`) and an `amd-pstate` that cannot take over (`cpu-driver`).
+- Add `LOW` findings for unread SMART health (`drive-unread`), a second
+  graphics ring (`gfx-second-ring`), missing firmware (`firmware-missing`) and
+  a driver that did not start its device (`driver-failed`).
+- Add `LOW` findings for a dead USB controller (`usb-host-died`), a stalled
+  network card (`net-tx-timeout`) and forbidden memory access (`iommu-fault`).
+- Add watch items for frames not shown (`kwin-frame`), doubtful GPU scheduler
+  firmware (`mes-firmware`), log gaps (`log-gap`), an unclean journal
+  (`journal-unclean`) and missing boot file copies (`recovery-copies`).
+- List kernel options given twice as a setting (`cmdline-twice`).
+- Explain as `INFO` a failure of the second helper that sets the Wi-Fi country
+  (`regdom-helper`) and an unexpected directory mode (`unit-directory-mode`).
+- Check by boot ID for a reboot between ry-install and ry-verify (7.314.0 on).
+- Add a report ID (`report_id`) to each footer, the PDF's keywords and the
+  JSON summary, to show whether a PDF and a summary belong together.
+- Add the PDF's size and SHA256 (`report`), the drives' SMART health
+  (`drives`) and each run's kernel, script, root device and booted entry
+  (`run`) to the JSON summary.
+- Name under `--compare` a drive that inxi no longer lists.
+- Show the booted entry, the end of the previous boot and the memory nodes in
+  the system health table.
+- Note on a failed unit when it failed after the ry-verify run.
+- Note that a data fabric sync flood can follow the power-off of all displays.
+- Document how to capture the bug report in another language, and how to check
+  that a report to share has no attachments.
+- List the rules with their levels and keys in the PDF guide, and draw the
+  parts of the cover and the comparison with an earlier run.
+
+### Changed
+
+- Call a system `Healthy` only if inxi's data, the current boot's journal and
+  the SMART health of each drive could be read.
+- Refuse a log that joins runs or repeats a key within a record (exit `1`).
+- Exit `2` when `--json` names the `--compare` summary.
+- Advise a rerun, not a reboot, for a restart that failed in a full install,
+  as ry-install 7.314.0 and later retry it in the same boot.
+- State above the command of a full rerun that it runs unattended.
+- Split the finding on NVMe notices into `nvme-notice` and `nvme-nguid`.
+- Extend the tested versions to ry-verify 7.265.0 to 7.314.0 and ry-install
+  7.304.0 to 7.314.0.
+- Build reports on large captures faster.
+
+### Fixed
+
+- Rate a ry-install run that exited `4` `HIGH` also when its run summary reads
+  `PASS` or a signal ended the run.
+- Say for an interrupted ry-install run, or for a log without a result, that a
+  reboot has to wait.
+- Suggest the commands that install the package and enable the unit, not the
+  unattended full install, for the log of a single file.
+- Put the earlier PDF back when the JSON summary cannot replace its target.
+- Stop taking one drive's SMART health for another's, also under `--compare`.
+- Count ry-verify's records when its footer lacks the counts.
+- Report a ry-verify run that logged no result of a phase (`verify-unlogged`).
+- Compare the kernel command line with ry-verify's rows in order and in full,
+  not only within its first 4,096 characters.
+- Pair the logs by the last `root=` on the kernel command line, like systemd.
+- Count an earlier ry-verify finding as not compared, not as resolved, when
+  this run's log holds no record of its section.
+- Count a GPU scheduler (MES) that stops answering as a `gpu-hang`.
+- Count a kernel splat and the taint flags that it leaves as one finding.
+- Read KWin's messages also from its wrapper (`kwin_wayland_wrapper`).
+
+### Security
+
+- Mask machine and boot IDs of 32 hex digits outside journal paths too.
+
 ## [7.43.0] - 2026-12-30
 
 ### Added
 
-- Add a `MED` finding (`kwin-pageflip`) for display updates that time out in
-  KWin.
+- Add a `MED` finding for display updates that time out (`kwin-pageflip`).
 - Add a `LOW` finding (`device-timeout`) for a device that systemd gave up on,
   such as the missing drive of an `/etc/fstab` entry.
 - Add the checks behind each ry-verify finding (`checks`) and the start of the
@@ -26,22 +103,13 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Extend the tested versions to ry-verify 7.265.0 to 7.313.0, ry-install
   7.304.0 to 7.313.0, `cachyos-settings` 1.5.0 and ReportLab 5.2.0.
-- Suggest `nvme log smart`, not the deprecated `nvme smart-log`, for storage
-  errors.
-- Word the checklist's titles to suit warnings as well as failures, and one
-  item as well as several.
-- Show an undecided cross-check as `open`, and call a stretch without dmesg
-  output a pause throughout the report.
-- Give the README the same structure, terms and formatting as the READMEs of
-  ry-install and ry-verify, and move long lists and exceptions to the guide.
-- Document that some commands in the report come from the logs, so each needs
-  a look before it runs.
-- Document what `Healthy` does not cover, and when a reboot must wait for a
-  ry-install rerun.
-- Document that a new JSON summary leaves out findings that its run could not
-  judge.
-- Document in the README's Quick Start how to clone the repository.
-- Shorten this changelog to one short entry for each notable change.
+- Suggest `nvme log smart` instead of the deprecated `nvme smart-log`.
+- Show an undecided cross-check as `open`.
+- Structure the README like those of ry-install and ry-verify.
+- Move long lists and exceptions from the README to the guide.
+- Document that some commands in a report come from logs: read each one first.
+- Document what `Healthy` does not cover, when a reboot must wait for a
+  ry-install rerun and which findings a new JSON summary leaves out.
 
 ### Fixed
 
@@ -53,73 +121,46 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
   resume as a GPU failure (`gpu-hang`).
 - Rate an NVMe timeout whose request had completed as a watch item
   (`nvme-polled`), not as a `HIGH` storage error.
-- Recognize unit failures and reset reasons when a redacted host or Wi-Fi
-  name, such as `result` or `control`, hides a word of them.
-- Find errors in dmesg lines whose timestamp was redacted, as by a Wi-Fi
-  network named `404`, and count these lines as unread.
-- Count hardware errors and abnormal resets as not checked where dmesg does
-  not cover them.
-- Show a journal boot that the bug report lacks as missing, not with 0
-  entries, and name a missing log of the previous boot on the cover.
-- Count earlier findings as not compared, not as resolved, in more cases that
-  `--compare` cannot judge, such as a headset check without a headset.
-- Leave open whether a run belongs to the captured boot when it is stamped
-  after the capture or, for ry-verify, more than 5 minutes after it.
-- Leave open whether a run belongs to the captured boot also when the previous
-  boot's clock can have stamped it before that clock was set back.
-- Place runs and findings correctly in more cases where daylight saving time
-  ended during the captured boot, and give the right reason for a missing
-  time.
+- Recognize unit failures and reset reasons when redaction hides a word.
+- Find errors in dmesg lines with a redacted timestamp; count them as unread.
+- Mark hardware errors and resets not checked where dmesg does not cover them.
+- Show a journal boot that the bug report lacks as missing, not as empty.
+- Count more findings `--compare` cannot judge as not compared, not resolved.
+- Leave open whether a run belongs to the captured boot when its time may lie
+  in the previous boot or after the capture (ry-verify: over 5 minutes after).
+- Correct the times of runs and findings where daylight saving time ended.
 - Keep the kernel-start estimate in more cases where dmesg has lost the boot.
-- Count a suspend or hibernation as a sleep only once the kernel has frozen
-  the tasks.
-- Give the userspace time as a lower bound when a deep sleep or hibernation
-  hides whether a pause ended the boot's burst.
-- Rate a restart or regulatory domain that ry-install missed `INFO`, not
-  `LOW`, once a boot has applied it, and stop advising a full install for it.
-- Stop comparing ry-install's version and profile with a ry-verify log of
-  another boot or machine.
-- Show the UTC offset of a ry-install run when it differs from that of the
-  ry-verify run.
-- List the backup of a failing drive first on the checklist, and the
+- Count a suspend or hibernation only once the kernel has frozen the tasks.
+- Give the userspace time as a lower bound when a sleep hides the boot's end.
+- Rate as `INFO`, not `LOW`, a restart or regulatory domain that ry-install
+  missed but a later boot applied, and stop advising a full install for it.
+- Stop comparing version and profile with a log of another boot or machine.
+- Order the checklist by need: the backup of a failing drive first, a missing
+  cpupower, BlueZ or NetworkManager package before the full install, and the
   ry-install rerun before the ry-verify run that checks it.
 - Advise a manual step, not the same rerun, where a masked or missing unit
   blocked a restart or systemd-resolved cannot read its drop-ins.
-- List the command for a missing cpupower, BlueZ or NetworkManager package
-  before the full install, which does not add it.
 - Repeat the hardware override in the rerun of a ry-install run that used it.
 - List the steps for an unpaired log in order: capture, ry-verify, new report.
-- Keep the whole command of ry-verify's boot repair hints and of ry-install's
-  records on the checklist.
-- Show beside the failed check why udev ignores a rule, as ry-verify logs it.
+- Show the commands of boot repair hints and of ry-install's records in full.
+- Show beside the failed check why udev ignores a rule.
 - Show ry-install's numbered manual and recovery steps in Section 9.3, and in
   Section 9.2 how many records a cut log lacks.
-- Give every drive that inxi lists a row in the system health table, and the
-  fan speeds their unit.
+- Give every drive that inxi lists a row in the system health table.
 - Label only the UUID of the mounted root `[root UUID]`, not a stale one in a
   boot entry or one from another machine's log.
-- Explain the startup noise of more Plasma programs and of the desktop portal
-  as `INFO`.
-- Sort dmesg lines of `ixgbe`, `amd-pmf`, `snd-usb-audio` and other drivers,
-  and those reworded in Linux 7.0 and 7.3, into their subsystems.
-- Correct the advice on sched_ext schedulers, kernel taints, redacted D-Bus
-  units, a locked wallet, Wi-Fi firmware timeouts and truncated workqueue
-  names.
-- Show on stderr which cross-checks differ when `--brief` leaves out their
-  table.
-- Correct the labels, marks and alignment of charts, tables and cards.
-- Draw the same charts when `MPL_IGNORE_SYSTEM_FONTS` is set, which hid IBM
-  Plex Sans from matplotlib 3.11.
+- Explain more startup noise of Plasma and the desktop portal as `INFO`.
+- Sort dmesg lines of more drivers and of Linux 7.0 and 7.3 into subsystems.
+- Correct the advice on sched_ext, kernel taints, redacted D-Bus units, a
+  locked wallet, Wi-Fi firmware timeouts and truncated workqueue names.
+- Show on stderr which cross-checks differ when `--brief` drops their table.
+- Draw the same charts under `MPL_IGNORE_SYSTEM_FONTS` (matplotlib 3.11).
 - Name the file when a full disk or temporary directory stops a build, and the
   reason when an installed Python module does not load.
-- Report a Ctrl-C during the reading of a font only as an interrupt, not also
-  as a damaged font.
-- Restore the ReportLab settings of a program that calls the builder, so that
-  its later PDFs keep their date and font.
+- Report a Ctrl-C while a font is read only as an interrupt.
+- Restore the ReportLab settings of a program that calls the builder.
 - Correct the README on what `cachyos-bugreport.sh` redacts: your login only
   with `sudo`, and Wi-Fi names from `cachyos-settings` 1.4.5 on.
-- Correct the README on `--check`, the evidence on a card, sleeps in the dmesg
-  chart and ry-verify's log after a failed write.
 
 ### Security
 
@@ -128,8 +169,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 - Mask a login after an escaped separator, as in `mnt-backup\x2dlogin.mount`,
   and a login with a hyphen in a unit name.
 - Mask UUIDs written with underscores, as in KDE Connect IDs.
-- Mask a connection name without `.nmconnection` in full when another path
-  follows it.
+- Mask a connection name without `.nmconnection` in full before another path.
 - Mask email and IPv6 addresses in more cases where other text adjoins them,
   such as a digit, a port number or a hyphen.
 
@@ -137,10 +177,9 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Added
 
-- Add a `HIGH` finding (`drive-health`) for a drive that fails its SMART
-  health test.
-- Add a `HIGH` finding (`machine-check`) for uncorrected hardware errors and a
-  watch item (`machine-check-corrected`) for corrected or deferred ones.
+- Add a `HIGH` finding for a drive that fails its SMART test (`drive-health`).
+- Add a `HIGH` finding for uncorrected hardware errors (`machine-check`) and a
+  watch item for corrected or deferred ones (`machine-check-corrected`).
 - Add a `LOW` finding (`kernel-trace`) for kernel call traces of no known
   cause and for events such as failed memory allocations or blocked suspends.
 - Add a finding (`verify-unlogged`) for a ry-verify log that lacks records its
@@ -157,36 +196,31 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Fixed
 
-- Call a system `Healthy` only when dmesg and the journal were read in full,
-  and name what could not be read.
-- Report a failed ry-install run also when its log was cut short, going by the
-  footer's counts and exit code.
-- Report more filesystem and NVMe failures as storage errors, but no longer a
-  plain `nvme reset`.
+- Call a system `Healthy` only when dmesg and the journal were read in full.
+- Report a failed ry-install run also when its log was cut short.
+- Report more filesystem and NVMe failures, but no longer a plain
+  `nvme reset`, as storage errors.
 - Report systemd-oomd kills (`MED`), GPU compute queue resets, soft lockups in
   the journal and more kernel taints.
 - Stop logins such as `dev` and `boot` from hiding errors or altering advice,
   and accept the bug report of a host named `CachyOS`.
 - Read journal entries of processes with spaces or brackets in their names,
   and tell programs tagged `kernel` from the kernel.
-- Place ry-verify and ry-install runs in the right boot, or in none, after
-  clock or time zone changes, and say why in Appendix B.2.
-- Count each failed unit once, also one that failed just before a power loss,
-  and rate every D-Bus-activated unit with a redacted name `INFO`.
+- Place runs in the right boot, or in none, after clock or time zone changes.
+- Count each failed unit once.
+- Rate every D-Bus-activated unit with a redacted name `INFO`.
 - List a failed start attempt before this boot as a watch item
   (`start-failed`), not as a `MED` finding.
-- Report lost links of devices named like `wifi-5g` or `lan0`, and give the
-  card's limits as a possible cause of a downgraded Wi-Fi link.
+- Report lost links also of devices named like `wifi-5g` or `lan0`.
 - Split the `INFO` finding on PCIe error reporting, fan speed and USB link
   power into `aer-firmware`, `fan-speed` and `usb-lpm`.
 - Give a missing default audio device that is not a Bluetooth one an `INFO`
   finding of its own (`audio-default`).
-- Refuse a default PDF name that would replace the `--compare` summary (exit
-  `1`), and exit `0` when another program moves the finished PDF away.
+- Refuse a default PDF name that would replace the `--compare` summary
+  (exit `1`), and exit `0` when another program moves the finished PDF away.
 - Exit `1` when unbuffered `--help` or `--version` output is lost and `3` when
-  ReportLab cannot read a module file, and name a deleted start directory.
-- Exit `130` on an early Ctrl-C under `nohup` on Python 3.13 or later, and
-  delete the chart directory after a second signal too.
+  ReportLab cannot read a module file.
+- Exit `130` on an early Ctrl-C under `nohup` on Python 3.13 or later.
 - Advise a reboot or manual step where a rerun would skip the change or fail,
   and a rerun where ry-install 7.312.0 or later retries it.
 - Put the reboot last on the checklist, and call a deferred step done once a
@@ -195,34 +229,19 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
   other users' units and kernel errors logged as notices.
 - List ry-verify's "re-run ry-install" fixes as suggestions, and keep the
   first command of a fix that is cut to fit.
-- Correct the advice on storage errors, crashes without a core dump, JACK
-  servers and zswap.
-- Count earlier findings as not compared, not as resolved, in more cases that
-  `--compare` cannot judge, and correct the reasons it gives.
+- Correct the advice on storage errors, crashes, JACK servers and zswap.
+- Count more findings `--compare` cannot judge as not compared, not resolved.
 - Compare `--install-file` findings only for the same file, which the JSON
   summary names as `file` in `ry_install`.
-- Show a ry-verify run as stopped, with the reason, when a startup check
-  refused it.
-- Take the machine's name from its board where inxi gives none, as on the GTR9
-  Pro, and leave out parts given as `N/A`.
-- Correct the kernel start, pauses and times of runs after hibernation, long
-  uptime or clock changes, or leave them out when uncertain.
-- Place findings correctly on the uptime strip, also after a sleep, or leave
-  them out when uncertain, and mark hibernations in the dmesg chart.
-- Name the day of a quoted journal line when the boot spans several, and date
-  entries correctly after a year of uptime.
-- Count partition, SATA, exFAT and NTFS lines under Storage, and group
-  messages that differ only in a PID or address.
-- Fall back to IBM Plex Sans, then to `U+FFFD`, for characters that a font
-  lacks, instead of dropping them.
-- Show up to 52 characters of a cover tile's detail, and list fewer line
-  ranges in Record cells and, for very long logs, in Lines cells.
-- Stop long table rows from failing the build, wide numbers from breaking and
-  figure labels from overlapping.
+- Show a ry-verify run that a startup check refused as stopped, and say why.
+- Take the machine's name from its board where inxi gives none (GTR9 Pro).
+- Correct the kernel start and the times of pauses, runs and findings after a
+  sleep, long uptime or clock change, or leave them out when uncertain.
+- Date journal entries correctly after a year of uptime.
+- Show characters that a font lacks in IBM Plex Sans, else as `U+FFFD`.
+- Stop long table rows from failing the build.
 - Ignore ReportLab and matplotlib settings files and `MPLBACKEND`, and accept
   a `TMPDIR` whose name is not UTF-8.
-- Correct section references, the severity levels on the contents page and the
-  README on bug report dates in other languages.
 
 ### Security
 
@@ -243,63 +262,43 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Extend the tested versions to ry-verify 7.265.0 to 7.311.0 and ry-install
   7.304.0 to 7.311.0.
-- Refuse ry-verify and ry-install logs that together name more than 32 home
-  directories (exit `1`).
+- Refuse logs that together name more than 32 home directories (exit `1`).
 - Suggest a rerun where ry-install 7.311.0 or later retries a pending
   `--install-file` change in the same boot.
-- Show at most 40 log sections in the ry-verify chart and in Sections 8.2 and
-  9.2, and say how much is left out.
+- Show at most 40 log sections in ry-verify's chart and Sections 8.2 and 9.2.
 
 ### Fixed
 
 - Stop taking findings from some ry-verify logs of an earlier boot or of a
   boot with another kernel command line.
-- Stop placing ry-install and ry-verify runs in the wrong boot after some
-  clock changes.
-- Read a ry-verify or ry-install log whose footer landed on the line of a
-  record that a full disk cut short.
-- Suggest the full install, a reboot or a fix by hand where rerunning
-  `--install-file` would change nothing.
+- Stop placing runs in the wrong boot after some clock changes.
+- Read a log whose footer landed on a record that a full disk cut short.
+- Suggest a full install, a reboot or a manual fix where an `--install-file`
+  rerun would change nothing.
 - Suggest a new ry-verify run, not another install, when ry-install ended
   after ry-verify started but version and profile match.
 - Rate a deferred ry-install step `INFO`, not `LOW`, also where only the
   previous boot's journal shows the reboot after it.
-- Stop treating some `amdgpu` errors and audit denials as boilerplate, so that
-  their failure keywords count.
+- Stop treating some `amdgpu` errors and audit denials as boilerplate.
 - Suggest `nvme smart-log` for storage errors and `systemctl --user status`
   for user units with redacted names.
-- Count earlier findings on a step that ry-install now marks `SKIP` as not
-  compared under `--compare`, not as resolved.
-- Exit `3`, not `1`, when a module that matplotlib or svglib needs is missing,
-  and name its pacman package.
+- Count findings on a step that ry-install now marks `SKIP` as not compared.
+- Exit `3`, not `1`, when a module that matplotlib or svglib needs is missing.
 - Report a malformed `--compare` summary or ReportLab setting in one line
   (exit `1`), and ignore `~/.reportlab_mods`.
-- Fail before the layout when the output is another user's file in a sticky
-  directory such as `/tmp`.
-- Exit `130` on a Ctrl-C at startup, and restore a calling program's signal
-  handlers and svglib limits.
-- Estimate the kernel start after more kinds of clock change, and keep the
-  timeline and charts in order.
-- Count a late Wi-Fi association as part of the boot when a slow disk
-  passphrase delayed it.
-- Show a dash, not `0`, on the cover for a log with no readable line and in
-  Section 4.2's journal columns for abnormal resets.
+- Fail early when the output is another user's file in a sticky directory.
+- Exit `130` on a Ctrl-C at startup, and restore a caller's signal handlers.
+- Estimate the kernel start after more kinds of clock change.
+- Count a Wi-Fi link that a slow passphrase delayed as part of the boot.
+- Show a dash, not `0`, on the cover for a log with no readable line.
 - Show in Appendix B.2 and under `--check` which sections a bug report holds
   more than once; the builder reads only the first of each.
-- Group more disk errors by device in Section 6.2, and name the system manager
-  for unit failures without a PID in Section 7.6.
 - Read older journal entries of February 29, inxi items numbered from 100 up
   and very long mount lines correctly.
-- Cut ry-install results and verdicts at 40 characters, and handle malformed
-  rows and huge messages faster.
-- Correct small errors in the report's wording, order and page links, such as
-  `120 s` for 2 min.
 - Correct the README on the masking of machine IDs and serials, and on host
   names in URLs, which stay visible.
 - Correct the README on Arch Linux, which needs the bug report and logs of a
   CachyOS system, and on the log names of full installs (`install-2*.jsonl`).
-- Correct the README and Appendix B.3 on limits, pairing, `--compare`, exit
-  `1`, quotes and boot phases.
 
 ### Security
 
@@ -322,42 +321,33 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Extend the tested versions to ry-verify 7.265.0 to 7.310.0, ry-install
   7.304.0 to 7.310.0, `cachyos-settings` 1.4.9 and ty 1.3.0.
-- Show in the captions what the uptime strip and the charts leave out.
 
 ### Fixed
 
-- Count the Btrfs error that forces a filesystem read-only as a storage error,
-  and list more Btrfs lines by device.
+- Count the Btrfs error that forces a filesystem read-only as a storage error.
 - Recognize a ry-verify log of an earlier boot even when the bug report's date
   is in a language the builder cannot read, such as German.
-- Stop listing ry-install's hardware-mismatch warning as a finding, and
-  failing steps for an interrupted run that had none.
+- Stop listing ry-install's hardware-mismatch warning as a finding, and stop
+  naming failed steps for an interrupted run that had none.
 - Flag a ry-verify or ry-install log with a malformed version in Appendix B.2.
 - Count findings this run cannot check as not compared under `--compare`, and
   name another machine only if both runs name theirs.
-- Show a dash, not `0` or a clean check, where dmesg lost the boot or no line
-  of a log could be read.
+- Show a dash, not `0`, where dmesg lost the boot or no line could be read.
 - Exit as documented, not `120`, when messages cannot be written, and `1` when
   `--help` or `--version` cannot print.
 - Exit `2` when `--out` or `--json` ends in `/.` or `/..` or when
   `SOURCE_DATE_EPOCH` has blanks around its digits.
 - Check font files for damaged glyph data (exit `3`) and the output directory
   for search permission before the layout.
-- Exit `130` on a Ctrl-C while modules load, leave no temporary directory and
-  restore a calling program's signal handlers.
+- Exit `130` on a Ctrl-C while modules load, and leave no temporary directory.
 - Correct boot, shutdown and warning times in more cases, such as after a
   clock change, a slow passphrase or an XFS log replay.
-- Show BORE on kernels 6.12, 6.18 and 7.3, count KVM's `itlb_multihit`
-  mitigation and drop the socket from the CPU model.
-- Cut a unit name in an action at 400 characters, and list a failure's first 3
-  hints in Section 8.2 and the rest in the notes.
+- Show BORE on kernels 6.12, 6.18 and 7.3.
+- Count KVM's `itlb_multihit` mitigation.
 - Keep every input attached to the PDF when filenames collide.
-- Count a finding's inxi lines as evidence in the JSON summary, as its card
-  does.
+- Count a finding's inxi lines as evidence in the JSON summary.
 - Ignore `RL_*` variables and ReportLab settings files when building the PDF;
   a value ReportLab rejects still means exit `1`.
-- Correct the README on a JSON key and on version numbers in quotes, and split
-  2 commands that the PDF copy of the README wrapped.
 
 ### Security
 
@@ -383,24 +373,18 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Fixed
 
-- Read a ry-verify or ry-install log whose last line was cut short, as by a
-  full disk, instead of rejecting it.
+- Read a ry-verify or ry-install log whose last line was cut short.
 - Exit `2` when `--json` names the `--out` PDF, or `--out` the `--compare`
-  summary, which the PDF overwrote.
-- Exit `3` instead of `1` for some damaged font files and for a font file
-  without a name.
-- Keep ignoring a signal ignored at startup, as under `nohup` or in a script's
-  `&` job, instead of ending with exit `130`.
+  summary, instead of overwriting it.
+- Exit `3`, not `1`, for some damaged font files and for one without a name.
+- Keep ignoring a signal ignored at startup, as under `nohup`, instead of
+  ending with exit `130`.
 - Suggest the full install instead of a rerun when an `--install-file` log
   says that the full install enables a unit.
-- Count and list a ry-install log's results correctly even without a whole run
-  summary; its action quotes 6 records and counts the rest.
-- Estimate the kernel start correctly when the clock was set back by more than
-  a minute after the boot.
-- Stop showing a reason in a ry-verify record, such as
-  `(journalctl and dmesg both empty)`, as a suggested command.
-- Name the JSON summary as well as the PDF when an interrupt comes after both
-  are written.
+- Count a ry-install log's results correctly even without a whole run summary.
+- Estimate the kernel start correctly when the clock was set back later.
+- Stop showing a reason in a ry-verify record as a suggested command.
+- Name both the PDF and the JSON summary when an interrupt comes after them.
 
 ### Security
 
@@ -414,18 +398,11 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 ### Changed
 
 - Extend the tested versions to ry-verify 7.265.0 to 7.308.0, ry-install
-  7.304.0 to 7.308.0, ReportLab 5.0.1, ty 1.1.0 and the lowest required
-  version of each library, and cover bug reports of `cachyos-settings` 1.4.6
-  and 1.4.7.
+  7.304.0 to 7.308.0, ReportLab 5.0.1, ty 1.1.0 and each library's minimum
+  version, and cover bug reports of `cachyos-settings` 1.4.6 and 1.4.7.
 - Suggest reruns of ry-verify and ry-install from their clones in `~/src` when
   the log gives no usable script path.
-- Restyle the report in navy, with figure tones that stay distinct when
-  printed in gray.
-
-### Fixed
-
-- Continue a checklist too long for the cover on a page headed "Action
-  checklist", not on a second cover.
+- Restyle the report in navy, with figure tones that stay distinct in gray.
 
 ## [7.35.0] - 2026-12-01
 
@@ -433,8 +410,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Add `--install PATH` to read the log of a full or single-file ry-install run
   (7.304.0 or 7.305.0) and attach it to the PDF.
-- Add Section 9 on the ry-install run and its manual steps, and show the run
-  on the cover and in the key facts, Section 4, the timeline and Appendix B.
+- Add Section 9 on the ry-install run, and show the run on the cover.
 - Rate ry-install results: `HIGH` if boot-critical or `DO NOT REBOOT`, `MED`
   for `FAIL`, `LOW` for `WARN` or `DEFER` and `INFO` for an applied `DEFER`.
 - Add a `LOW` finding for an unfinished ry-install run (`install-unfinished`),
@@ -443,8 +419,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
   ry-verify's, or one that ended after ry-verify started (`install-pair`).
 - Suggest a rerun for failed ry-install steps, a reboot for deferred ones and,
   after a boot-critical failure, a reboot only once a rerun passes.
-- Cross-check the ry-install run and the version of each log in Appendix B.2,
-  and name the sources of a finding's advice in Appendix B.3.
+- Cross-check the ry-install run and the version of each log in Appendix B.2.
 - Add `ry_install` and `install-` finding keys to the JSON summary; without
   this system's ry-install log, `--compare` counts them as not compared.
 - Add a `LOW` finding for a sched_ext BPF scheduler in dmesg (`sched-ext`).
@@ -453,7 +428,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Extend the tested versions to ry-verify 7.265.0 to 7.305.0, ReportLab 5.1.3,
   svglib 2.5.0 and ty 0.0.115 and 1.0.0.
-- Clarify in the README that a byte-identical PDF needs the same zlib build.
+- Document that a byte-identical PDF needs the same zlib build.
 
 ### Fixed
 
@@ -476,8 +451,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Changed
 
-- Build reports faster, above all for ry-verify logs with thousands of records
-  before the checks.
+- Build reports faster, above all for very long ry-verify logs.
 - Extend the tested versions to ReportLab 5.1.2 and ty 0.0.110 and 0.0.111.
 
 ### Fixed
@@ -498,9 +472,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Extend the tested versions to ry-verify 7.265.0 to 7.302.0.
 - Show `journalctl`, `coredumpctl` and `findmnt` commands in ry-verify's
-  failures and warnings as suggestions, and cite each hint with its record.
-- Show ry-verify's hints in the row of their failure (Section 8.2), and make
-  one row of 3 or more notes worded alike (Section 8.3).
+  failures and warnings as suggestions.
 
 ## [7.31.0] - 2026-11-21
 
@@ -515,8 +487,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Extend the tested versions to ry-verify 7.265.0 to 7.300.0, and cover bug
   reports of `cachyos-settings` 1.4.5.
-- Show a `sudo` command after a dash as a suggestion, as in the boot entry
-  hints of ry-verify 7.300.0.
+- Show a `sudo` command after a dash as a suggestion.
 
 ### Fixed
 
@@ -526,19 +497,12 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Changed
 
-- Name the edition, full report or brief report, in the cover's band in place
-  of the capture date, and the project as the PDF's author.
-- Use CPU, board and GPU as temperature labels, and 1, 10 and 100 instead of
-  10^0, 10^1 and 10^2 on log-scale count axes.
-- Name all missing Python modules at once, so that one `pacman` command
-  installs them.
-- Divide the README into shorter parts, and document that Quick Start and
-  Verify run on CachyOS as on Arch Linux.
+- Name all missing Python modules at once, with one `pacman` command.
+- Document that Quick Start and Verify run on CachyOS as on Arch Linux.
 
 ### Fixed
 
-- Show a ry-verify hint without a fix command, such as one on a lapsed sudo
-  cache or a mention of `iw`, as a note, not as a suggestion.
+- Show a ry-verify hint without a fix command as a note, not as a suggestion.
 
 ## [7.23.1] - 2026-11-19
 
@@ -546,8 +510,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Support ry-verify 7.272.0 to 7.274.0 logs, going by its source rather than
   by tests, and test with ruff 0.17.6.
-- Document in Appendix B.3 that the kernel-start estimate skips messages after
-  a suspend.
+- Document that the kernel-start estimate skips messages after a suspend.
 
 ## [7.23.0] - 2026-11-18
 
@@ -571,8 +534,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Removed
 
-- Remove the unused `requires` field, which could limit a rule to hardware
-  that the bug report names.
+- Remove the unused `requires` field that could limit a rule to some hardware.
 
 ## [7.20.1] - 2026-11-16
 
@@ -590,8 +552,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Fixed
 
-- Show the number of unreadable dmesg lines in the key facts, instead of "0
-  dmesg lines".
+- Show the number of unreadable dmesg lines in the key facts.
 
 ## [7.19.0] - 2026-11-15
 
@@ -604,15 +565,11 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Changed
 
-- Support ry-verify 7.266.0 to 7.268.0 logs, going by its source rather than
-  by tests.
+- Support ry-verify 7.266.0 to 7.268.0 logs, by its source, not by tests.
 
 ### Fixed
 
-- Count units that failed in different boots per boot, not as if all had
-  failed in both.
-- Name the boot phases in the uptime strip's caption only when the strip draws
-  one.
+- Count units that failed in different boots per boot.
 
 ## [7.18.0] - 2026-11-14
 
@@ -626,8 +583,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Keep `--check` fast on very long runs of spaces, names or values.
 - Stop reading a space as the value of an inxi key that has none.
-- Report a truncated figure file as unreadable, instead of raising
-  `ZeroDivisionError`.
+- Report a truncated figure file as unreadable, instead of crashing.
 
 ## [7.17.0] - 2026-11-14
 
@@ -646,8 +602,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Changed
 
-- Structure the README like the ry-install and ry-verify ones, with tables for
-  requirements and exit codes.
+- Structure the README like those of ry-install and ry-verify.
 
 ## [7.15.1] - 2026-11-14
 
@@ -661,11 +616,9 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 ### Fixed
 
 - Stop the build from failing on a ry-verify log with hundreds of sections.
-- Stop `--compare` from taking the same machine for another when its name
-  holds a version of 4 numbers.
+- Recognize a machine with a version in its name under `--compare`.
 - Include rows that open with a slash in the package count again.
-- Correct the README on ry-verify 7.266.0, whose support rests on its source,
-  not on tests.
+- Correct the README: support for ry-verify 7.266.0 rests on its source only.
 
 ## [7.14.1] - 2026-11-14
 
@@ -678,12 +631,9 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 - Show versions such as `1.20.3.4` in the key facts and the system health
   table instead of `[IPv4]`; quotes still mask them.
 - Show the ry-verify record that a rule cites on the finding's card.
-- Cut an unreadable date line at 400 characters on the cover and in the JSON
-  summary.
 - Limit a figure to 6,000 ticks, fail the build on an error from svglib and
   show its warnings with `--verbose`.
-- Show the private-use characters `U+E000` to `U+E002` as `U+FFFD` instead of
-  as punctuation.
+- Show the private-use characters `U+E000` to `U+E002` as `U+FFFD`.
 - Keep `--check` fast on very long lines: milestones, inxi rules and facts
   read a line's first 4,096 characters.
 
@@ -693,24 +643,20 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Show a ry-verify log from another machine or boot as one `LOW` finding
   (`verify-pairing`) and count none of its failures.
-- Put a new ry-verify run first on the checklist when the log is from another
-  machine or boot.
+- Put a new ry-verify run first on the checklist for such a log.
 
 ### Fixed
 
-- Stop claiming that a ry-verify run predates the boot when the clock was set
-  back since the kernel start.
+- Stop claiming that a run predates the boot after the clock was set back.
 - Count ry-verify findings as not compared, not as resolved, when `--compare`
   runs on a log from another boot.
-- Keep `--check` fast on very long messages: rules read a message's first
-  4,096 characters.
+- Keep `--check` fast: rules read a message's first 4,096 characters.
 
 ## [7.13.0] - 2026-11-12
 
 ### Added
 
-- Cross-check CPU vendor and kernel release, so that `--check` names a log
-  from another machine or kernel.
+- Cross-check CPU vendor and kernel release, also under `--check`.
 
 ### Changed
 
@@ -721,8 +667,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Fixed
 
-- Keep `--check` fast on a hardware-mismatch warning with a very long run of
-  blanks.
+- Keep `--check` fast on a hardware-mismatch warning with very long blanks.
 
 ## [7.12.0] - 2026-11-11
 
@@ -736,13 +681,11 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Removed
 
-- Remove support for `report-*.jsonl` logs, as ry-verify 7.264.0 dropped
-  `--report`.
+- Remove support for `report-*.jsonl` logs, as ry-verify dropped `--report`.
 
 ### Fixed
 
-- Stop the build from failing on a capture at the kernel start, and keep the
-  uptime strip's labels off the phase names.
+- Stop the build from failing on a capture at the kernel start.
 
 ## [7.11.0] - 2026-11-11
 
@@ -752,8 +695,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
   GPUs, Linux 7.1's hung tasks and KWin 6.8's refused commits.
 - Cross-check ry-verify's start and kernel command line; a log with another
   kernel command line lowers no finding.
-- Show the CPU scheduler in the system health table: BORE with its version, or
-  sched_ext with its state or scheduler.
+- Show the CPU scheduler, BORE or sched_ext, in the system health table.
 
 ### Changed
 
@@ -766,8 +708,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Fixed
 
-- Find the end of the initrd without systemd's "Switching root" line, and sort
-  more boot messages into their subsystem.
+- Find the end of the initrd without systemd's "Switching root" line.
 - Read separator lines with trailing blanks, and cut overlong fields: facts at
   400 characters, versions and profiles at 40, section names at 60.
 
@@ -780,8 +721,8 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Fixed
 
-- Give the PDF and the summary a new file's usual permissions, and clean up
-  after a late signal too.
+- Give the PDF and the summary a new file's usual permissions.
+- Clean up after a late signal too.
 
 ### Security
 
@@ -792,18 +733,15 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Changed
 
-- Show when inxi lists no hardware, and name the boot of a journal that holds
-  only one.
+- Show when inxi lists no hardware and when the journal holds only one boot.
 
 ### Fixed
 
-- Treat a ry-verify log from another root filesystem in the verdict like one
-  from another machine.
+- Treat a ry-verify log from another root filesystem like another machine's.
 - Count ry-verify records that span several lines, and keep the previous
   boot's entries out of the current boot's events.
 - Keep the command in a suggested fix of more than 400 characters.
-- Show `U+FFFD` with older IBM Plex Mono builds, align durations and correct
-  the wording of 2 findings.
+- Show `U+FFFD` with older IBM Plex Mono builds.
 - Fail before the layout when the default output name is a directory, and
   ignore a relative `XDG_DATA_HOME`.
 - Leave a nil UUID in a unit name unmasked.
@@ -836,9 +774,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 - Refuse a ry-verify log of another mode, such as `--check`, with exit `1`.
 - Quote more of ry-verify's suggested fixes, and start a rerun with `sudo -v`
   when sudo stopped the run or its cache lapsed.
-- Cite ry-verify's Bluetooth roles in the `bt-esco` finding, and name the
-  hands-free (HFP/HSP) links it affects.
-- Mark the ry-verify run on the cover's uptime strip.
+- Name the hands-free (HFP/HSP) links that the `bt-esco` finding affects.
 
 ### Fixed
 
@@ -848,13 +784,12 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Added
 
-- Count the block layer's device offline and reservation conflict errors as
-  storage errors (`storage-errors`).
+- Count the block layer's "device offline" and "reservation conflict" errors
+  as storage errors (`storage-errors`).
 
 ### Changed
 
-- Name the device behind a block-layer error in Section 6.2 and the lines a
-  rule claims in Appendix B.3.
+- Name the device behind a block-layer error in Section 6.2.
 - Give the reason when an input or font cannot be read, and name the font
   directory and library versions with `--verbose`.
 
@@ -866,13 +801,11 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Fixed
 
-- Count failed GPU recoveries and the ring-reset lines of kernels 6.12 to 7.3
-  as a GPU hang (`gpu-hang`).
+- Count failed GPU recoveries and ring resets of kernels 6.12 to 7.3 as a GPU
+  hang (`gpu-hang`).
 - Name a summary from another machine as such under `--compare`; a finding
   raised from `INFO` counts as new, one lowered to it as resolved.
 - Refuse a pipe, a device or deeply nested JSON in `--compare` with exit `1`.
-- Keep the running header's tally visible beside a long machine name, and
-  uptime labels clear of the ticks.
 - Show a lone surrogate from a JSON escape as `U+FFFD`.
 
 ## [7.9.0] - 2026-10-27
@@ -881,30 +814,18 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Add `--json` to write a summary and `--compare` to mark findings new, worse,
   better, same or resolved against an earlier one.
-- Add `--brief`, which builds only the cover, the contents page and Sections 1
-  to 3.
+- Add `--brief` for only the cover, the contents page and Sections 1 to 3.
 - Attach both inputs to the PDF unless `--no-attach` is given.
 - Add a watch item for MT79xx Wi-Fi firmware timeouts, and list the process
   and ring-reset lines of a GPU hang.
-- Mark severities with squares, tally them in each running header and stripe
-  `WARN` and `GEN_FAIL` bars.
 
 ### Changed
 
-- Move the action checklist from Section 1.3 to the cover, below a new uptime
-  strip, and name each action's findings.
-- Show ry-verify records worded alike as one row, and drop Section 6.3's table
-  when it would repeat another.
-- Name the inputs' SHA256 prefixes in the footer and the machine in the PDF's
-  title, and open the PDF with its bookmarks shown.
+- Move the action checklist from Section 1.3 to the cover.
+- Name the inputs' SHA256 prefixes in the footer.
 - List the failure keywords in the README, no longer in Appendix B.3.
 
 ## [7.8.1] - 2026-10-27
-
-### Changed
-
-- Show temperatures with a degree sign, and keep wide counts and words within
-  their columns.
 
 ### Fixed
 
@@ -923,15 +844,13 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Leave out `ERR` lines that ry-verify logs without counting, and test with
   ry-verify 7.256.0.
-- Fall back to `~/ry-verify/ry-verify.fish` for the rerun, where ry-verify's
-  README clones the script.
+- Fall back to `~/ry-verify/ry-verify.fish`, its README's path, for the rerun.
 
 ## [7.7.0] - 2026-10-21
 
 ### Changed
 
-- Merge the actions table and the checklist into Section 1.3; Section 3 keeps
-  each action's commands.
+- Merge the actions table and the checklist into Section 1.3.
 - Replace the boot phases, dmesg overview and subsystem tables with one in
   Section 6.1 that counts lines per boot phase.
 
@@ -951,24 +870,17 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Name ry-verify in the rerun command by the absolute path in its log, else as
   `~/ry-install/ry-verify.fish`.
-- Limit the system health table to ry-verify and hardware checks, and name
-  unreadable journal lines above the error classes.
-- Merge the boot phases table into the subsystem table, and leave the phase
-  durations to the boot chart's legend.
+- Limit the system health table to ry-verify and hardware checks.
 
 ### Removed
 
-- Remove the charts of journal entries by process and by finding; tables count
-  them.
+- Remove the charts of journal entries by process and by finding.
 
 ## [7.5.1] - 2026-10-15
 
 ### Changed
 
-- Cut long ry-verify and unit-failure tables to their first rows and a count,
-  and label crowded charts less.
-- Name milestones past 600 s in the boot chart's caption, draw the ry-verify
-  run as a bar and give the span of the longest pause before the root mount.
+- Cut long ry-verify and unit-failure tables to their first rows and a count.
 
 ### Fixed
 
@@ -990,16 +902,12 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Added
 
-- Add a boot comparison, Section 7.5, with the 10 most frequent messages that
-  the previous boot did not log.
-- Add tables of each subsystem's dmesg lines per boot phase and of the sources
-  of lines with failure keywords.
+- Add Section 7.5, the 10 most frequent messages new since the previous boot.
+- Add tables of dmesg lines per subsystem and of sources of failure keywords.
 
 ### Changed
 
-- Show each health check's result, detail and source in columns.
-- Quote a message logged once as written, and repeated ones with placeholders
-  for their numbers.
+- Quote repeated messages with placeholders for their numbers.
 
 ## [7.4.0] - 2026-10-14
 
@@ -1007,40 +915,28 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Add a chart of the dmesg lines after the boot, a table of the first 10 and
   one of the 10 most repeated warnings.
-- Add a table of repeated journal warnings per process, and count failure
-  keywords in the process table.
-- Cross-check that dmesg and the journal agree on the kernel start, and
-  explain its estimate in Appendix B.3.
+- Add a table of repeated journal warnings per process.
+- Cross-check that dmesg and the journal agree on the kernel start.
 
 ### Changed
 
-- Move the explained (`INFO`) messages to Appendix A and the inputs and method
-  to Appendix B.
-- Split System health into its checks and an Error classes table, and leave
-  out facts that inxi gives as `N/A`.
-- Sort common boot messages into their subsystem instead of Other, and scale
-  the journal timeline to seconds, minutes or hours.
+- Move the `INFO` messages to Appendix A, and inputs and method to Appendix B.
 
 ### Removed
 
-- Remove the finding on an inxi mislabel, as the inxi dump that it explained
-  has been gone since 7.3.0.
+- Remove the finding on an inxi mislabel, obsolete since 7.3.0.
 
 ### Fixed
 
-- Name the PDF as written when an interrupt arrives while it replaces its
-  target.
+- Name the PDF as written when an interrupt comes while it is put in place.
 
 ## [7.3.0] - 2026-10-14
 
 ### Added
 
-- Add the kernel, initrd and userspace phases to the boot chart, and a table
-  of their spans and dmesg lines.
-- Add overview tables of dmesg and of each journal boot, with rule matches and
-  failure keywords.
-- Add a chart of each finding's journal entries in both boots, and show all
-  entries in the journal timeline.
+- Show the kernel, initrd and userspace phases in the boot chart and a table.
+- Add overview tables of dmesg and of each journal boot.
+- Add a chart of each finding's journal entries in both boots.
 
 ### Changed
 
@@ -1049,8 +945,8 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Removed
 
-- Remove the inxi dump appendix, the Log streams table and empty subsections;
-  inxi still feeds the key facts and the health checks.
+- Remove the inxi dump appendix and the Log streams table; inxi still feeds
+  the key facts and the health checks.
 
 ### Fixed
 
@@ -1074,21 +970,16 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Changed
 
-- Filter a redacted unit's messages with `journalctl -g` instead of ripgrep,
-  and point to Section 5.6 past 6 failed units.
+- Filter a redacted unit's messages with `journalctl -g` instead of ripgrep.
 
 ### Fixed
 
-- Count `GEN_FAIL` records in the verdict and on the cover, which groups its
-  counts as FINDINGS, WATCH, LOGS and RY-VERIFY.
-- Stop dismissing `amdgpu` errors and `kfd` notices as boilerplate, and sort
-  more dmesg lines into their subsystem.
-- Correct the kernel start after a suspend, the pause table and some counts of
-  messages, packages and ry-verify results.
+- Count `GEN_FAIL` records in the verdict and on the cover.
+- Stop dismissing `amdgpu` errors and `kfd` notices as boilerplate.
+- Correct the kernel start after a suspend and some counts.
 - Exit `130` and write nothing on an interrupt at launch or at the end, and
   name the package of a missing module.
-- List at most 40 line ranges per log in a cell, so that a message repeated
-  thousands of times still builds.
+- List at most 40 line ranges per log in a cell, so that long logs build.
 
 ### Security
 
@@ -1099,19 +990,13 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Added
 
-- Add Figure 2, boot activity by subsystem, and Figure 5, journal entries per
-  process in both boots.
 - Show dmesg lines by subsystem, journal entries by process and every unit
   failure of both boots in Section 5.
-- Add a table of the 5 longest pauses in dmesg during the boot, and show the
-  step between timeline events.
+- Add a table of the 5 longest pauses in dmesg during the boot.
 
 ### Changed
 
-- Rename Coverage to Logs (Section 5), move Actions to Section 6 and count log
-  lines on the cover.
-- Draw the entries a rule explains in the journal timeline, and use the
-  report's own IBM Plex files in all charts.
+- Rename Coverage to Logs (Section 5), and move Actions to Section 6.
 
 ### Removed
 
@@ -1132,12 +1017,8 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Suggest commands for the boot with the fault (`journalctl -b -1`), and quote
   ry-verify's fixes or where it stopped.
-- Move the parser cross-checks to Appendix B.2, group ry-verify failures by
-  section and drop the register's Area column.
-- Give the ry-verify panels one scale and the journal timeline ISO dates, and
-  leave fewer pages half empty.
-- Exit `3` on an unreadable font, and search `$XDG_DATA_HOME/fonts` for fonts
-  too.
+- Move the parser cross-checks to Appendix B.2.
+- Exit `3` on an unreadable font, and search `$XDG_DATA_HOME/fonts` as well.
 
 ### Fixed
 
@@ -1149,14 +1030,11 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
   redacted unit name is `INFO` only for D-Bus activation.
 - Stop counting ry-verify's phase banners as results, an unreadable journal as
   empty and a partial CPU mitigation as full.
-- Exit `130` on `SIGTERM` or `SIGHUP`, and keep exit codes when stderr is
-  closed.
-- Show no milestones when dmesg has lost the boot, and date journal entries
-  correctly without a capture time.
-- Cite ry-verify records (`VJ`) and wrapped inxi output by their line in the
-  log, and show names and values as written.
-- Leave a nil UUID and a root hub's PCI address unmasked, and stay fast on
-  long runs of word characters.
+- Exit `130` on `SIGTERM` or `SIGHUP`.
+- Keep exit codes when stderr is closed.
+- Show no milestones when dmesg has lost the boot.
+- Cite ry-verify records (`VJ`) and wrapped inxi output by their log line.
+- Leave a nil UUID and a root hub's PCI address unmasked.
 
 ### Security
 
@@ -1167,10 +1045,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Added
 
-- Add a boot and capture timeline table, a journal timeline figure and counts
-  of error classes.
-- Link each finding in the register to its card or ry-verify rows, and each
-  action to its commands.
+- Add a timeline table, a journal timeline figure and counts of error classes.
 - Read inxi 3.3 output from runs with or without a terminal, and capture times
   in every English locale of glibc.
 
@@ -1178,12 +1053,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Restructure the report: Summary, System health, Findings, ry-verify,
   Identifiers, Coverage, Actions and 2 appendices.
-- Draw cards only for findings that call for action; list `INFO` findings in
-  one table and ry-verify details in Section 4.
-- Keep ry-verify out of the cover's tiles, and put the reading guide and
-  severity levels on the contents page.
-- End the boot chart at the first 30 s pause after the last milestone; its
-  caption counts the later lines.
+- Draw cards only for findings that call for action; list `INFO` in a table.
 - Run the parser cross-checks under `--check` too, and name any that differ.
 
 ### Fixed
@@ -1210,8 +1080,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Recognize kernel taint in its `[W]=WARN` form, "NIC Link is Down" and
   `amdgpu` notices without a PCI address.
-- Count unreadable journal lines in `--check`, `--verbose` and the
-  cross-checks table.
+- Count unreadable journal lines in `--check` and `--verbose`.
 
 ### Changed
 
@@ -1219,14 +1088,11 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Fixed
 
-- Count each CPU vulnerability once, and stop taking words such as "its" or
-  "tsa" for a mitigation note.
-- Keep the boot chart's scale when ry-verify or the capture ran after 600 s;
-  the caption names such captures.
+- Count each CPU vulnerability once.
 - Remove ANSI escapes from quotes, show control characters as `U+FFFD` and
   keep log text from breaking the build.
-- Name a failed `--check` as a check failure, and start without a resolvable
-  home directory.
+- Name a failed `--check` as a check failure.
+- Start without a resolvable home directory.
 
 ## [6.0.0] - 2026-10-04
 
@@ -1237,14 +1103,9 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 ### Changed
 
-- Take findings, health, coverage and actions from the inputs on each run; the
-  rules hold no results.
-- Draw all 7 figures from the inputs, and mark the ry-verify run and the
-  capture in the boot chart.
-- Quote names in fish commands, fit each command on one line and repeat the
-  header of a table split across pages.
-- Parse both inputs under `--check`, and name the default output by the
-  capture date.
+- Take findings, health, coverage, actions and figures from the inputs.
+- Quote names in fish commands, and fit each command on one line.
+- Parse both inputs under `--check`, and name the PDF by the capture date.
 
 ### Removed
 
@@ -1266,8 +1127,7 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 
 - Add `--out`, `--fonts`, `--assets`, `--check` and `--verbose`, with exit
   codes `0` to `3` and `130`.
-- Add Figures 2, 5, 6, 7 and 10; all figures are now grayscale for
-  black-and-white printing.
+- Add Figures 2, 5, 6, 7 and 10, and draw all figures in grayscale.
 - Check content and table geometry before the layout, and fail the build on an
   unresolved page reference.
 
@@ -1278,7 +1138,8 @@ one. The last changes of 6.0.0 were first published with 7.0.0, and those of
 - Make the PDF byte-reproducible, dated by `SOURCE_DATE_EPOCH` or the issue
   date.
 
-[7.43.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/9f27868da668390fa87faf44c1d5ac2bbca7a7df...HEAD
+[7.44.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/4614cd0b17640bd4bc20885fe9a1c3cdb09b29bc...HEAD
+[7.43.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/9f27868da668390fa87faf44c1d5ac2bbca7a7df...4614cd0b17640bd4bc20885fe9a1c3cdb09b29bc
 [7.42.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/dd5c5227ce2dd26ab488ed01b54876d35ebc63db...9f27868da668390fa87faf44c1d5ac2bbca7a7df
 [7.41.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/3ee6fb11858b214801313f8ea79052b6a0fc1930...dd5c5227ce2dd26ab488ed01b54876d35ebc63db
 [7.40.0]: https://github.com/ryanmusante/gtr9-postboot-log-analysis/compare/4336579747e29314a4e044e436d17b171bfae50d...3ee6fb11858b214801313f8ea79052b6a0fc1930
